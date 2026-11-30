@@ -186,18 +186,62 @@ function readPhoto(input) {
   });
 }
 function save() { store.set('draft', draft); }
+// Live camera inside the app. A plain file input lets some Android phones show the
+// gallery picker even with capture="environment", so we open the camera ourselves
+// and keep the file input only as the "from gallery" fallback.
+function openCamera(onShot, onGallery) {
+  const box = document.createElement('div');
+  box.className = 'camview';
+  box.innerHTML = `<video playsinline autoplay muted></video>
+    <div class="cambar">
+      <button class="btn ghost" type="button" data-a="x">ביטול</button>
+      <button class="shutter" type="button" data-a="shot" aria-label="צלם" disabled></button>
+      <button class="btn ghost" type="button" data-a="gal">מהגלריה</button>
+    </div>`;
+  document.body.append(box);
+  const video = box.querySelector('video'), shot = box.querySelector('[data-a="shot"]');
+  let stream = null;
+  const close = () => { stream?.getTracks().forEach((t) => t.stop()); box.remove(); };
+  box.querySelector('[data-a="x"]').onclick = close;
+  box.querySelector('[data-a="gal"]').onclick = () => { close(); onGallery(); };
+  shot.onclick = () => {
+    const w = video.videoWidth, h = video.videoHeight;
+    if (!w) return;
+    const s = Math.min(1, 1280 / Math.max(w, h));
+    const c = document.createElement('canvas');
+    c.width = Math.round(w * s); c.height = Math.round(h * s);
+    c.getContext('2d').drawImage(video, 0, 0, c.width, c.height);
+    const url = c.toDataURL('image/jpeg', 0.8);
+    close(); onShot(url);
+  };
+  navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false })
+    .then((st) => {
+      if (!box.isConnected) { st.getTracks().forEach((t) => t.stop()); return; }
+      stream = st; video.srcObject = st;
+      video.onloadedmetadata = () => { shot.disabled = false; };
+    })
+    .catch(() => { close(); onGallery(); }); // no permission or no camera: fall back to the picker
+}
+const hasCamera = () => !!navigator.mediaDevices?.getUserMedia && window.isSecureContext;
+
 function bindPhoto(id, key, kind, note, apply) {
   const input = document.getElementById(id);
-  input.onchange = async () => {
-    draft[key] = await readPhoto(input); save();
+  const label = input.closest('.photo');
+  const use = async (url) => {
+    draft[key] = url; save();
     if (!draft[key]) return;
-    const label = input.closest('.photo');
     label.querySelectorAll(':scope > :not(input)').forEach((n) => n.remove());
     const img = new Image(); img.src = draft[key]; img.alt = ''; label.prepend(img);
     note.hidden = false; note.textContent = 'מזהה מהתמונה...';
     const ok = apply(await recognize(draft[key], kind));
     note.textContent = ok ? 'זוהה מהתמונה. בדוק שהמספר נכון.' : 'זיהוי אוטומטי עוד לא מחובר. הקלד את המספר.';
   };
+  input.onchange = async () => use(await readPhoto(input));
+  label.addEventListener('click', (e) => {
+    if (e.target === input || !hasCamera()) return; // let the browser open its own picker
+    e.preventDefault();
+    openCamera(use, () => input.click());
+  });
 }
 
 // ---------- step 1: plate
