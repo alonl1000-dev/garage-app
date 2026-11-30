@@ -12,7 +12,8 @@ const store = {
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* private mode */ } },
 };
 
-let DATA = { kits: [], models: [], jobs: [] };
+let DATA = { kits: [], models: [], jobs: [], engines: {}, terms: [] };
+let CLOUD_TERMS = null; // typed services/repairs from earlier intakes, loaded once
 const STEPS = ['plate', 'vehicle', 'km', 'service', 'complaint', 'summary'];
 let draft = null;
 
@@ -20,8 +21,10 @@ let CLOUD = false;
 let profile = null;
 async function loadData() {
   const get = (f) => (CLOUD ? cloud.loadCatalogFile(f) : fetch(`data/${f}`).then((r) => r.json()));
-  const [kits, models, jobs] = await Promise.all([get('kits.json'), get('models.json'), get('jobs.json')]);
-  DATA = { kits, models, jobs };
+  const [kits, models, jobs, engines] = await Promise.all([get('kits.json'), get('models.json'), get('jobs.json'),
+    get('engines.json').catch(() => ({}))]); // engines.json is optional
+  DATA = { kits, models, jobs, engines: engines ?? {}, terms: [] };
+  DATA.terms = baseTerms();
 }
 
 function newDraft() {
@@ -30,7 +33,7 @@ function newDraft() {
     createdAt: new Date().toISOString(),
     plate: '', platePhoto: null, gov: null, model: null,
     km: '', kmPhoto: null,
-    kitCode: null, addOns: [], extraJobs: [], repairOnly: false,
+    kitCode: null, customService: '', addOns: [], extraJobs: [], repairOnly: false,
     complaint: '', status: 'draft',
   };
 }
@@ -332,34 +335,101 @@ function km() {
 }
 
 // ---------- step 4: service
+// Words the mechanic can pick instead of typing: job names, common jobs per model, service numbers,
+// and everything typed before (on this phone and, when connected, in earlier intakes).
+function baseTerms() {
+  const services = [...new Set(DATA.kits.flatMap((k) => E.serviceNumbers(k.service)))].map((n) => ({ text: `טיפול ${n}`, count: 5 }));
+  return E.buildTerms(
+    DATA.jobs.map((j) => ({ text: j.desc, count: j.count ?? 1 })),
+    DATA.models.flatMap((m) => (m.topJobs ?? []).map((t) => ({ text: t.text, count: t.count }))),
+    services, store.get('terms', []));
+}
+function rememberTerm(text) {
+  const t = String(text ?? '').trim();
+  if (!t) return;
+  const list = store.get('terms', []);
+  const hit = list.find((x) => x.text === t);
+  if (hit) hit.count++; else list.push({ text: t, count: 1 });
+  store.set('terms', list.slice(-500));
+}
+function allTerms() { return CLOUD_TERMS ? E.buildTerms(DATA.terms, CLOUD_TERMS) : DATA.terms; }
+
 function service() {
   setHeader('מה עושים', true);
   const { make, model } = draft.model;
   const kmN = draft.km ? Number(draft.km) : null;
-  const rec = E.recommendKit(DATA.kits, make, model, kmN);
-  if (!draft.kitCode && rec.best && !draft.repairOnly) { draft.kitCode = rec.best.code; save(); }
   const own = E.kitsForModel(DATA.kits, make, model);
+  const carEngine = draft.gov?.raw?.degem_manoa ?? null;
+  const twin = own.length ? null : E.sameEngineKits(DATA.kits, DATA.engines, make, model, carEngine);
+  const order = (k) => E.serviceNumbers(k.service)[0] ?? 0; // "כללי" first, then by service number
+  const pool = (own.length ? own : twin?.kits ?? []).slice().sort((x, y) => order(x) - order(y));
+  const rec = own.length ? E.recommendKit(DATA.kits, make, model, kmN) : twin ? E.recommendKit(DATA.kits, twin.make, twin.model, kmN) : { best: null, reason: 'no-kits' };
+  const near = E.nearestService(kmN);
+  // first visit to this screen: pick for the mechanic (kit by km, else the nearest service by km)
+  const ctx = `${make}-${model}-${kmN ?? ''}`; // re-pick when the model or km changed
+  if (draft.serviceFor !== ctx && !draft.repairOnly) {
+    if (draft.serviceFor) { draft.kitCode = null; if (/^טיפול \d+$/.test(draft.customService)) draft.customService = ''; }
+    if (!draft.kitCode && rec.best) draft.kitCode = rec.best.code;
+    else if (!draft.kitCode && !draft.customService && near) draft.customService = `טיפול ${near}`;
+    draft.serviceFor = ctx; save();
+  }
   const sel = DATA.kits.find((k) => k.code === draft.kitCode);
   const minfo = DATA.models.find((m) => m.make === make && m.model === model);
+  const twinInfo = twin ? DATA.models.find((m) => m.make === twin.make && m.model === twin.model) : null;
   const addOns = E.suggestAddOns(minfo);
-  const why = { km: `לפי ${Number(kmN).toLocaleString('he-IL')} ק"מ`, far: 'הקיט הקרוב ביותר שיש, רחוק מהקילומטראז\'', general: 'קיט כללי לדגם', 'no-km': 'בלי קילומטראז\', בחר טיפול', 'no-kits': 'אין קיטים לדגם הזה' }[rec.reason];
+  const why = own.length
+    ? { km: `לפי ${Number(kmN).toLocaleString('he-IL')} ק"מ`, far: 'הקיט הקרוב ביותר שיש, רחוק מהקילומטראז\'', general: 'קיט כללי לדגם', 'no-km': 'בלי קילומטראז\', בחר טיפול' }[rec.reason]
+    : twin ? `אין קיטים לדגם הזה. מוצעים קיטים של ${twinInfo?.desc ?? `${twin.make}-${twin.model}`} עם אותו מנוע (${twin.engine}).`
+      : near ? `אין קיטים לדגם הזה. מוצע טיפול ${near} לפי ${Number(kmN).toLocaleString('he-IL')} ק"מ.` : 'אין קיטים לדגם הזה.';
+  const nearChip = near && !pool.some((k) => E.serviceNumbers(k.service).includes(near));
+  const custom = draft.customService;
+  const isNear = near && custom === `טיפול ${near}`;
   view(`
     <h2>${esc(draft.model.desc)}</h2><p class="sub">${esc(why)}</p>
-    ${sel ? kitCard(sel, true) : ''}
-    ${own.length ? `<div class="field"><span>טיפול אחר</span><div class="chips">${own
-      .map((k) => `<button class="chip ${k.code === draft.kitCode ? 'on' : ''}" data-kit="${esc(k.code)}">${esc(k.service === 'כללי' ? 'כללי' : `טיפול ${k.service}`)}</button>`).join('')}</div></div>` : ''}
+    ${sel ? kitCard(sel, true) + (twin && sel.make === twin.make && sel.model === twin.model ? '<div class="note">קיט של דגם אחר עם אותו מנוע. בנשר יש להוסיף את השורות ידנית.</div>' : '') : ''}
+    ${!sel && custom ? `<div class="card pick"><div class="row spaced"><h3>${esc(custom)}</h3>${isNear ? '<span class="meta">לפי ק"מ, בלי קיט</span>' : ''}</div><div class="meta">בלי קיט מוכן. המכונאי יוסיף חלקים בנשר.</div></div>` : ''}
+    ${pool.length || nearChip ? `<div class="field"><span>${own.length ? 'טיפול אחר' : 'בחר טיפול'}</span><div class="chips">${pool
+      .map((k) => `<button class="chip ${k.code === draft.kitCode ? 'on' : ''}" data-kit="${esc(k.code)}">${esc(k.service === 'כללי' ? 'כללי' : `טיפול ${k.service}`)}</button>`).join('')}${
+      nearChip ? `<button class="chip ${isNear && !sel ? 'on' : ''}" data-near="${near}">טיפול ${near} (לפי ק"מ)</button>` : ''}</div></div>` : ''}
     ${addOns.length ? `<div class="field"><span>נפוץ בדגם הזה</span><div class="chips">${addOns
       .map((a) => `<button class="chip ${draft.addOns.includes(a) ? 'on' : ''}" data-add="${esc(a)}">${esc(a)}</button>`).join('')}</div></div>` : ''}
-    <button class="chip ${draft.repairOnly ? 'on' : ''}" id="repair" style="width:100%">תקלה / תיקון בלי טיפול</button>
+    <label class="field"><span>טיפול או תיקון אחר</span>
+      <input class="input text" id="other" autocomplete="off" placeholder="הקלד, למשל: החלפת רצועת תזמון" value="${esc(custom && !isNear ? custom : '')}"></label>
+    <div class="chips" id="sugg"></div>
+    <button class="chip ${draft.repairOnly ? 'on' : ''}" id="repair" style="width:100%;margin-top:12px">תקלה / תיקון בלי טיפול</button>
   `);
-  document.querySelectorAll('[data-kit]').forEach((b) => (b.onclick = () => { draft.kitCode = draft.kitCode === b.dataset.kit ? null : b.dataset.kit; draft.repairOnly = false; save(); service(); }));
+  const pickKit = (code) => { draft.kitCode = draft.kitCode === code ? null : code; draft.customService = ''; draft.repairOnly = false; save(); service(); };
+  document.querySelectorAll('[data-kit]').forEach((b) => (b.onclick = () => pickKit(b.dataset.kit)));
+  document.querySelectorAll('[data-near]').forEach((b) => (b.onclick = () => {
+    const t = `טיפול ${b.dataset.near}`; draft.kitCode = null; draft.repairOnly = false;
+    draft.customService = draft.customService === t ? '' : t; save(); service();
+  }));
   document.querySelectorAll('[data-add]').forEach((b) => (b.onclick = () => {
     const a = b.dataset.add; draft.addOns = draft.addOns.includes(a) ? draft.addOns.filter((x) => x !== a) : [...draft.addOns, a]; save(); service();
   }));
-  $('#repair').onclick = () => { draft.repairOnly = !draft.repairOnly; if (draft.repairOnly) draft.kitCode = null; save(); service(); };
-  setBar(`<button class="btn primary" id="next" ${draft.kitCode || draft.repairOnly || draft.addOns.length ? '' : 'disabled'}>המשך</button>`);
+  $('#repair').onclick = () => { draft.repairOnly = !draft.repairOnly; if (draft.repairOnly) { draft.kitCode = null; draft.customService = ''; } save(); service(); };
+  const other = $('#other'), sugg = $('#sugg');
+  const canGo = () => !!(draft.kitCode || draft.customService || draft.repairOnly || draft.addOns.length);
+  const setOther = (text) => {
+    draft.customService = text.trim();
+    if (draft.customService) { draft.kitCode = null; draft.repairOnly = false; }
+    save(); $('#next').disabled = !canGo();
+  };
+  const showSugg = () => {
+    const list = other.value.trim() ? E.suggestTerms(allTerms(), other.value, 6) : [];
+    sugg.innerHTML = list.map((t) => `<button class="chip" type="button" data-term="${esc(t.text)}">${esc(t.text)}</button>`).join('');
+    sugg.querySelectorAll('[data-term]').forEach((b) => {
+      b.onpointerdown = (e) => e.preventDefault(); // keep the field focused so its change event doesn't redraw first
+      b.onclick = () => { other.value = b.dataset.term; setOther(other.value); service(); };
+    });
+  };
+  other.oninput = () => { setOther(other.value); showSugg(); };
+  other.onchange = () => { if (other.value.trim()) service(); }; // redraw the picked card when the field is left
+  if (CLOUD && !CLOUD_TERMS) cloud.recentTerms().then((t) => { CLOUD_TERMS = t; if (document.activeElement === other) showSugg(); });
+  setBar(`<button class="btn primary" id="next" ${canGo() ? '' : 'disabled'}>המשך</button>`);
   $('#next').onclick = () => go('complaint');
 }
+
 function kitCard(k, picked) {
   const est = E.estimate(k.lines);
   return `<div class="card ${picked ? 'pick' : ''}"><div class="row spaced"><h3>${esc(k.name)}</h3><b>${money(est.total)}</b></div>
@@ -414,6 +484,12 @@ function setupMic(btn, note, onText) {
 function draftLines() {
   const kit = DATA.kits.find((k) => k.code === draft.kitCode);
   const lines = kit ? kit.lines.map((l) => ({ ...l })) : [];
+  if (!kit && draft.customService) {
+    const n = /^טיפול\s+(\d+)$/.exec(draft.customService);
+    // a plain service number gets the general service job (101, 1.2 h); anything else is for the mechanic to price
+    lines.push(n ? { type: 'job', sku: '101', desc: `עבודה עבור ${draft.customService}`, qty: 1.2, unit: 'שעות', price: null }
+      : { type: 'note', desc: draft.customService, qty: 1, price: 0 });
+  }
   for (const j of draft.extraJobs) lines.push({ type: 'job', sku: j.code || '', desc: j.desc, qty: j.hours ?? 1, hours: j.hours, price: j.price });
   for (const a of draft.addOns) lines.push({ type: 'note', desc: a, qty: 1, price: 0 });
   return { kit, lines };
@@ -426,7 +502,7 @@ function summary() {
     <div class="row spaced"><span class="plate">${esc(E.formatPlate(draft.plate))}</span>
       <span class="meta">${draft.km ? `${Number(draft.km).toLocaleString('he-IL')} ק"מ` : 'בלי ק"מ'}</span></div>
     <h2 style="margin-top:10px">${esc(draft.model.desc)}</h2>
-    <p class="sub"><bdi>${kit ? esc(kit.name) : 'תיקון'}</bdi>${draft.complaint ? ` · ${esc(draft.complaint)}` : ''}</p>
+    <p class="sub"><bdi>${kit ? esc(kit.name) : esc(draft.customService || 'תיקון')}</bdi>${draft.complaint ? ` · ${esc(draft.complaint)}` : ''}</p>
     <div class="card"><table class="lines">${lines.map((l) => {
       const p = l.type === 'note' ? null : E.linePrice(l);
       return `<tr><td>${esc(l.desc)}${l.type === 'note' ? ' <span class="meta">(לבדיקה)</span>' : ''}<div class="sku">${esc(l.sku)}${l.type !== 'note' ? ` · ${l.qty} ${esc(l.unit ?? (l.type === 'job' ? 'שעות' : ''))}` : ''}</div></td>
@@ -442,7 +518,7 @@ function summary() {
     const intake = {
       id: draft.id, createdAt: draft.createdAt, plate: draft.plate, km: draft.km,
       make: draft.model.make, model: draft.model.model, modelDesc: draft.model.desc,
-      kitCode: kit?.code ?? null, kitName: kit?.name ?? null, repairOnly: draft.repairOnly,
+      kitCode: kit?.code ?? null, kitName: kit?.name ?? (draft.customService || null), repairOnly: draft.repairOnly,
       complaint: draft.complaint, addOns: draft.addOns, lines, estimate: est, status: 'queued',
     };
     if (CLOUD) {
@@ -451,6 +527,7 @@ function summary() {
       const all = store.get('intakes', []);
       if (!all.some((x) => x.id === intake.id)) { all.push(intake); store.set('intakes', all); }
     }
+    rememberTerm(draft.customService); draft.addOns.forEach(rememberTerm);
     store.set('draft', null); draft = null;
     go(null);
   };

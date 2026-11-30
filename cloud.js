@@ -185,3 +185,11 @@ export async function plateLookupCloud(plate) {
   const { data, error } = await sb.functions.invoke(`plate-lookup?plate=${encodeURIComponent(plate)}`, { method: 'GET' });
   return error || !data?.makeCode ? null : data;
 }
+
+// ---------- autocomplete: services and repairs typed in earlier intakes
+export async function recentTerms() {
+  try {
+    const { data } = await sb.from('intakes').select('kit_name, add_ons').order('created_at', { ascending: false }).limit(300);
+    return (data ?? []).flatMap((r) => [r.kit_name, ...(r.add_ons ?? [])]).filter(Boolean);
+  } catch { return []; }
+}

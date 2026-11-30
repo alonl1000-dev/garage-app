@@ -151,3 +151,69 @@ export function searchModels(models, query, limit = 12) {
     })
     .slice(0, limit);
 }
+
+/** Nearest regular service by mileage (every 15,000 km): 58,000 -> 60, 8,000 -> 15. */
+export function nearestService(km) {
+  const n = Number(km);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  return Math.max(15, Math.round(n / 15000) * 15);
+}
+
+/** "G4FL|בנזין" -> "G4FL" */
+const engineCode = (e) => String(e ?? '').split('|')[0].trim().toUpperCase();
+
+/**
+ * When a model has no kits: kits of another model with the same engine.
+ * engines: { "make-model": ["G4FL|בנזין", ...] }; carEngine: engine code from the registry (optional).
+ * Returns { make, model, engine, kits } for the model with the most kits, or null.
+ */
+export function sameEngineKits(kits, engines, make, model, carEngine) {
+  const mine = new Set([...(engines?.[`${make}-${model}`] ?? []).map(engineCode), engineCode(carEngine)].filter(Boolean));
+  if (!mine.size) return null;
+  const byModel = new Map();
+  for (const k of kits) {
+    const key = `${k.make}-${k.model}`;
+    if (key === `${make}-${model}`) continue;
+    if (!byModel.has(key)) byModel.set(key, []);
+    byModel.get(key).push(k);
+  }
+  let best = null;
+  for (const [key, list] of byModel) {
+    const hit = (engines?.[key] ?? []).map(engineCode).find((e) => mine.has(e));
+    if (hit && (!best || list.length > best.kits.length)) {
+      const [mk, md] = key.split('-');
+      best = { make: mk, model: md, engine: hit, kits: list };
+    }
+  }
+  return best;
+}
+
+/**
+ * Autocomplete for a typed service or repair. terms: [{ text, count }].
+ * Words of the query must all appear (any order); prefix matches rank first, then by use count.
+ */
+export function suggestTerms(terms, query, limit = 6) {
+  const q = String(query ?? '').trim();
+  if (!q) return terms.slice().sort((a, b) => b.count - a.count).slice(0, limit);
+  const words = q.split(/\s+/);
+  const scored = [];
+  for (const t of terms) {
+    if (t.text === q) continue;
+    if (!words.every((w) => t.text.includes(w))) continue;
+    scored.push({ t, s: (t.text.startsWith(q) ? 1000 : 0) + t.count });
+  }
+  return scored.sort((a, b) => b.s - a.s).slice(0, limit).map((x) => x.t);
+}
+
+/** Merge term sources into one list with counts, ignoring empties and duplicates. */
+export function buildTerms(...sources) {
+  const m = new Map();
+  for (const src of sources) {
+    for (const x of src ?? []) {
+      const text = String(typeof x === 'string' ? x : x?.text ?? '').trim().replace(/\s+/g, ' ');
+      if (text.length < 2) continue;
+      m.set(text, (m.get(text) ?? 0) + (typeof x === 'string' ? 1 : x.count ?? 1));
+    }
+  }
+  return [...m].map(([text, count]) => ({ text, count }));
+}
