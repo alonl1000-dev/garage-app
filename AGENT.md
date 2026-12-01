@@ -33,9 +33,9 @@ Each line in `payload.lines`:
 
 | option | lines |
 |---|---|
-| front / rear brakes + turning | job `פרו"ה בלמים קדמי/אחורי` 0.8 h · pad set (front: item 7 `סט דיסקיות קדמי`) · item 6 `חריטה צלחות` × 2 |
+| front / rear brakes + turning | job `פרו"ה בלמים קדמי/אחורי` 0.8 h · pad set (front: item 7 `סט דיסקיות קדמי` ₪234, rear: item 67 `סט רפידות אחורי` ₪217) · item 6 `חריטה צלחות` × 2 |
 | front / rear brakes + new disc | job `פרו"ה בלמים קדמי/אחורי` 0.8 h · pad set · brake disc × 2 (no turning) |
 | flushing + oil additive (offered when km is more than 1,500 past the service) | item 10 `פלאשינג` · item 260027 `תוסף שמן (מונע עשן)`. No labor |
 
-The brake disc and the rear pad set depend on the model and have no general item in Nesher, so they
-come as `manual` lines (no item number): the mechanic or manager enters the item.
+The brake disc depends on the model and has no general item in Nesher, so it comes as a `manual`
+line (no item number): the mechanic or manager enters the item.

@@ -307,8 +307,8 @@ export const EXTRAS = [
 ];
 
 const AXLE = { F: 'קדמי', R: 'אחורי' };
-// Nesher items (vendor 1 = general). The rear pad set has no general item yet: the mechanic enters it.
-const PADS = { F: { sku: '7', vnd: '1', desc: 'סט דיסקיות קדמי', price: 234 }, R: null };
+// Nesher items (vendor 1 = general)
+const PADS = { F: { sku: '7', vnd: '1', desc: 'סט דיסקיות קדמי', price: 234 }, R: { sku: '67', vnd: '1', desc: 'סט רפידות אחורי', price: 217 } };
 const TURNING = { sku: '6', vnd: '1', desc: 'חריטה צלחות', price: 60 };
 const FLUSHING = { sku: '10', vnd: '1', desc: 'פלאשינג', price: 140 };
 const OIL_ADDITIVE = { sku: '260027', vnd: '1', desc: 'תוסף שמן (מונע עשן)', price: 120 };

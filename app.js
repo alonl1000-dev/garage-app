@@ -417,7 +417,7 @@ function service() {
       nearChip ? `<button class="chip ${isNear && !sel ? 'on' : ''}" data-near="${near}">טיפול ${near} (לפי ק"מ)</button>` : ''}</div></div>` : ''}
     ${offered.length ? `<div class="field"><span>להציע ללקוח${overdue ? ` · עבר את הטיפול ב-${(kmN - E.serviceKm(svcText)).toLocaleString('he-IL')} ק"מ` : ''}</span><div class="chips">${offered
       .map((x) => `<button class="chip ${draft.extras.includes(x.id) ? 'on' : ''}" data-extra="${x.id}">${esc(x.label)}</button>`).join('')}</div>
-      ${draft.extras.some((x) => x.startsWith('brake')) ? '<div class="meta">דיסק בלם ודסקיות אחוריות נכנסים בלי מק"ט. המכונאי או המנהל יזינו את הפריט בנשר.</div>' : ''}</div>` : ''}
+      ${draft.extras.some((x) => x.startsWith('brake')) ? '<div class="meta">דיסק בלם חדש נכנס בלי מק"ט. המכונאי או המנהל יזינו את הפריט בנשר.</div>' : ''}</div>` : ''}
     ${addOns.length ? `<div class="field"><span>נפוץ בדגם הזה</span><div class="chips">${addOns
       .map((a) => `<button class="chip ${draft.addOns.includes(a) ? 'on' : ''}" data-add="${esc(a)}">${esc(a)}</button>`).join('')}</div></div>` : ''}
     <label class="field"><span>טיפול או תיקון אחר</span>
