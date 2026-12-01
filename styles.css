@@ -143,3 +143,10 @@ textarea.input { min-height: 96px; font-size: 17px; letter-spacing: 0; resize: v
 .cambar .btn { color: #fff; background: transparent; min-width: 88px; }
 .shutter { width: 72px; height: 72px; border-radius: 50%; border: 5px solid #fff; background: var(--accent); padding: 0; flex: none; }
 .shutter:disabled { opacity: .4; }
+
+/* supplier receipts */
+.thumb { width: 64px; height: 84px; object-fit: cover; border-radius: 10px; border: 1px solid var(--line); }
+.photo.small { width: 96px; min-height: 84px; padding: 8px; font-size: 13px; }
+.photo.small .cam { font-size: 24px; }
+.rline .field { margin: 8px 0 0; }
+.msearch { margin-top: 8px; }

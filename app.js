@@ -55,12 +55,13 @@ function view(html) { $('#view').innerHTML = html; window.scrollTo(0, 0); }
 let stepIndex = null;
 function go(step) {
   stepIndex = step == null ? null : STEPS.indexOf(step);
-  setSteps(stepIndex);
+  setSteps(stepIndex >= 0 ? stepIndex : null);
   if (step !== null && unsubscribe) { unsubscribe(); unsubscribe = null; }
-  ({ home, plate, vehicle, km, service, complaint, summary }[step ?? 'home'])();
+  ({ home, plate, vehicle, km, service, complaint, summary, receipt }[step ?? 'home'])();
 }
 $('#back').addEventListener('click', () => {
   if (stepIndex == null) return;
+  if (stepIndex === -1) { go(null); return; } // receipt screen
   if (stepIndex === 0) { if (confirmLeave()) go(null); } else go(STEPS[stepIndex - 1]);
 });
 function confirmLeave() { return true; } // drafts are kept, nothing is lost by leaving
@@ -88,15 +89,24 @@ async function home() {
   const saved = store.get('draft', null);
   const render = async () => {
     const list = await todayList();
+    const receipts = await recentReceipts();
     if (stepIndex != null) return; // the user already moved on
     view(`
       <button class="big-btn" id="start">＋ קבלת רכב</button>
+      <button class="btn ghost" id="rcpt" style="width:100%;margin-top:10px">🧾 קבלה / תעודת משלוח מספק${store.get('rdraft', null) ? ' (המשך)' : ''}</button>
       ${saved ? `<button class="btn ghost" id="resume" style="width:100%;margin-top:10px">המשך קבלה שלא הסתיימה${saved.plate ? ` · ${esc(E.formatPlate(saved.plate))}` : ''}</button>` : ''}
       <h2 style="margin-top:22px">היום במוסך</h2>
       ${list.length ? list.map(card).join('') : '<div class="empty">עוד לא נקלטו רכבים היום</div>'}
+      ${receipts.length ? `<h2 style="margin-top:22px">קבלות אחרונות</h2>${receipts.map(receiptCard).join('')}` : ''}
       ${CLOUD ? `<p class="meta" style="text-align:center;margin-top:24px">${esc(profile?.full_name ?? '')} · <button class="linkish" id="logout">יציאה</button></p>` : ''}
     `);
     $('#start').onclick = () => { draft = newDraft(); store.set('draft', draft); go('plate'); };
+    $('#rcpt').onclick = () => go('receipt');
+    document.querySelectorAll('[data-approve]').forEach((b) => (b.onclick = async () => {
+      b.disabled = true;
+      try { await cloud.setReceiptStatus(b.dataset.approve, 'approved'); } catch { b.textContent = 'לא הצליח, נסה שוב'; b.disabled = false; return; }
+      render();
+    }));
     if ($('#resume')) $('#resume').onclick = () => { draft = saved; go(saved.model ? 'service' : 'plate'); };
     if ($('#logout')) $('#logout').onclick = async () => { await cloud.signOut(); location.reload(); };
     document.querySelectorAll('[data-retry]').forEach((b) => (b.onclick = async () => {
@@ -171,18 +181,18 @@ function photoBox(id, label, src) {
   return `<label class="photo" for="${id}">${src ? `<img src="${src}" alt="">` : `<span class="cam">📷</span><span>${label}</span>`}
     <input type="file" id="${id}" accept="image/*" capture="environment"></label>`;
 }
-function readPhoto(input) {
+function readPhoto(input, maxSide = 1280) {
   return new Promise((res) => {
     const f = input.files?.[0];
     if (!f) return res(null);
     const img = new Image();
     img.onload = () => {
       // shrink to ~1280px so it stores and uploads fast
-      const s = Math.min(1, 1280 / Math.max(img.width, img.height));
+      const s = Math.min(1, maxSide / Math.max(img.width, img.height));
       const c = document.createElement('canvas');
       c.width = img.width * s; c.height = img.height * s;
       c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
-      res(c.toDataURL('image/jpeg', 0.8));
+      res(c.toDataURL('image/jpeg', maxSide > 1280 ? 0.85 : 0.8));
       URL.revokeObjectURL(img.src);
     };
     img.src = URL.createObjectURL(f);
@@ -192,7 +202,7 @@ function save() { store.set('draft', draft); }
 // Live camera inside the app. A plain file input lets some Android phones show the
 // gallery picker even with capture="environment", so we open the camera ourselves
 // and keep the file input only as the "from gallery" fallback.
-function openCamera(onShot, onGallery) {
+function openCamera(onShot, onGallery, maxSide = 1280) {
   const box = document.createElement('div');
   box.className = 'camview';
   box.innerHTML = `<video playsinline autoplay muted></video>
@@ -210,11 +220,11 @@ function openCamera(onShot, onGallery) {
   shot.onclick = () => {
     const w = video.videoWidth, h = video.videoHeight;
     if (!w) return;
-    const s = Math.min(1, 1280 / Math.max(w, h));
+    const s = Math.min(1, maxSide / Math.max(w, h));
     const c = document.createElement('canvas');
     c.width = Math.round(w * s); c.height = Math.round(h * s);
     c.getContext('2d').drawImage(video, 0, 0, c.width, c.height);
-    const url = c.toDataURL('image/jpeg', 0.8);
+    const url = c.toDataURL('image/jpeg', maxSide > 1280 ? 0.85 : 0.8);
     close(); onShot(url);
   };
   navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false })
@@ -529,6 +539,257 @@ function summary() {
     }
     rememberTerm(draft.customService); draft.addOns.forEach(rememberTerm);
     store.set('draft', null); draft = null;
+    go(null);
+  };
+}
+
+// ---------- supplier receipts: photograph, check each part against Nesher, queue the new ones
+let ITEMS = null; // { index, markup, full } built once, on first use
+async function itemIndex() {
+  if (ITEMS) return ITEMS;
+  let items = null, full = false;
+  try {
+    items = await (CLOUD ? cloud.loadCatalogFile('items.json') : fetch('data/items.json').then((r) => { if (!r.ok) throw 0; return r.json(); }));
+    full = Array.isArray(items) && items.length > 0;
+  } catch { /* not exported yet */ }
+  if (!full) items = E.itemsFromKits(DATA.kits); // the parts known from the kits until the full Nesher list is in
+  ITEMS = { index: E.indexItems(items), markup: E.usualMarkup(items), full };
+  return ITEMS;
+}
+const RSTATUS = {
+  review: ['wait', 'ממתין לאישור'],
+  approved: ['wait', 'אושר, ממתין להזנה'],
+  entering: ['wait', 'נכנס לנשר...'],
+  entered: ['done', 'הוזן לנשר'],
+  failed: ['fail', 'נכשל'],
+  cancelled: ['fail', 'בוטל'],
+  saving: ['wait', 'שומר בענן...'],
+};
+async function recentReceipts() {
+  if (!CLOUD) return store.get('receipts', []).slice(-5).reverse();
+  const pending = cloud.pendingReceipts().map((x) => ({ ...x, status: 'saving' }));
+  let rows = [];
+  try { rows = await cloud.recentReceipts(); } catch { /* offline or table not there yet */ }
+  return [...pending.filter((p) => !rows.some((r) => r.id === p.id)), ...rows];
+}
+function receiptCard(r) {
+  const st = RSTATUS[r.status] ?? ['wait', esc(r.status)];
+  const n = (r.newItems ?? []).length, all = (r.lines ?? []).length;
+  const canApprove = CLOUD && r.status === 'review' && n && profile?.role === 'manager';
+  return `<div class="card"><div class="row spaced"><b>${esc(r.supplier || 'ספק לא ידוע')}</b><span class="status ${st[0]}">${st[1]}</span></div>
+    <div class="meta">${r.docNo ? `מסמך ${esc(r.docNo)} · ` : ''}${all} שורות · ${n ? `${n} פריטים חדשים` : 'כל הפריטים קיימים'} · ${new Date(r.createdAt).toLocaleDateString('he-IL')}</div>
+    ${canApprove ? `<button class="btn ghost" data-approve="${esc(r.id)}" style="margin-top:8px">אשר הכנסת ${n} פריטים חדשים לנשר</button>` : ''}</div>`;
+}
+
+function newReceipt() {
+  return { id: crypto.randomUUID?.() ?? String(Date.now()), createdAt: new Date().toISOString(),
+    supplier: '', docNo: '', date: '', photos: [], lines: [] };
+}
+let rdraft = null;
+const rsave = () => store.set('rdraft', rdraft);
+let lineSeq = 0;
+function newLine(src = {}) {
+  return { id: `l${Date.now()}${lineSeq++}`, code: String(src.code ?? '').trim(), desc: String(src.desc ?? '').trim(),
+    qty: src.qty ?? 1, cost: src.price ?? null, choice: null, // choice: 'exists' | 'new' | 'skip' | item number picked from the suggestions
+    make: '', model: '', modelDesc: '', general: false, sku: '', sale: null, newDesc: '' };
+}
+
+async function receipt() {
+  setHeader('קבלה מספק', true);
+  $('#pc-status').hidden = true;
+  rdraft = store.get('rdraft', null) ?? newReceipt();
+  rsave();
+  const ix = await itemIndex();
+  const render = () => {
+    // keep the cursor where the mechanic is typing when the list is redrawn
+    const a = document.activeElement, keep = a?.dataset?.f ? { f: a.dataset.f, l: a.dataset.l, pos: a.selectionStart } : a?.id ? { id: a.id } : null;
+    const y = window.scrollY;
+    view(`
+      <p class="sub">צלם את הקבלה או תעודת המשלוח. כל עמוד בתמונה נפרדת. אם לא קריא, אפשר להוסיף שורות ביד.</p>
+      <div class="row" style="gap:8px;flex-wrap:wrap">${rdraft.photos.map((p, i) => `<img src="${p}" alt="עמוד ${i + 1}" class="thumb">`).join('')}
+        <label class="photo small" for="rp"><span class="cam">📷</span><span>${rdraft.photos.length ? 'עוד עמוד' : 'צלם קבלה'}</span>
+        <input type="file" id="rp" accept="image/*" capture="environment"></label></div>
+      <div class="note" id="rnote" hidden></div>
+      <label class="field"><span>ספק</span><input class="input text" id="rsup" value="${esc(rdraft.supplier)}" autocomplete="off"></label>
+      <div class="row" style="gap:8px">
+        <label class="field" style="flex:1"><span>מספר מסמך</span><input class="input text ltr" id="rdoc" value="${esc(rdraft.docNo)}" autocomplete="off"></label>
+        <label class="field" style="flex:1"><span>תאריך</span><input class="input text ltr" id="rdate" value="${esc(rdraft.date)}" autocomplete="off" placeholder="01/12/2026"></label>
+      </div>
+      ${ix.full ? '' : '<div class="note">עדיין אין כאן את רשימת כל הפריטים מנשר. בינתיים הבדיקה היא רק מול הפריטים שבקיטים, אז פריט שמסומן "חדש" אולי כבר קיים.</div>'}
+      <h2 style="margin-top:18px">שורות (${rdraft.lines.length})</h2>
+      <div id="rlines">${rdraft.lines.map((l) => lineCard(l, ix)).join('') || '<div class="empty">עוד אין שורות</div>'}</div>
+      <button class="btn ghost" id="radd" style="width:100%;margin-top:8px">＋ הוסף שורה ידנית</button>
+      <button class="linkish" id="rdrop" style="display:block;margin:18px auto 0">מחק את הקבלה הזאת והתחל מחדש</button>
+    `);
+    const counts = summarize(rdraft.lines, ix);
+    setBar(`<button class="btn primary" id="rsend" ${counts.ready ? '' : 'disabled'}>${counts.newCount ? `שמור · ${counts.newCount} פריטים חדשים לנשר` : 'שמור קבלה'}</button>`);
+    if (counts.unresolved) $('#rsend').disabled = true;
+    bindReceipt(ix, render);
+    window.scrollTo(0, y);
+    const el = keep?.f ? document.querySelector(`[data-f="${keep.f}"][data-l="${keep.l}"]`) : keep?.id ? document.getElementById(keep.id) : null;
+    if (el) { el.focus({ preventScroll: true }); try { if (keep.pos != null) el.setSelectionRange(keep.pos, keep.pos); } catch { /* not a text field */ } }
+  };
+  render();
+}
+
+// what each line ends up as, after the mechanic's choices
+function resolve(l, ix) {
+  if (l.choice === 'skip') return { kind: 'skip' };
+  const m = E.matchLine(ix.index, l);
+  if (l.choice && l.choice !== 'new' && l.choice !== 'exists') {
+    const it = ix.index.items.find((x) => x.s === l.choice);
+    if (it) return { kind: 'exists', item: it, m };
+  }
+  if (m.status === 'exists' && l.choice !== 'new') return { kind: 'exists', item: m.item, m };
+  if (m.status === 'maybe' && l.choice !== 'new') return { kind: 'maybe', m };
+  return { kind: 'new', m };
+}
+function summarize(lines, ix) {
+  let newCount = 0, unresolved = 0;
+  for (const l of lines) {
+    const r = resolve(l, ix);
+    if (r.kind === 'maybe') unresolved++;
+    if (r.kind === 'new') { newCount++; if (!l.desc || (!l.general && !l.model)) unresolved++; }
+  }
+  return { newCount, unresolved, ready: lines.length > 0 };
+}
+function lineCard(l, ix) {
+  const r = resolve(l, ix);
+  const badge = { exists: ['done', 'קיים בנשר'], maybe: ['wait', 'אולי קיים'], new: ['fail', 'פריט חדש'], skip: ['', 'לא פריט'] }[r.kind];
+  let body = '';
+  if (r.kind === 'exists') {
+    body = `<div class="meta">בנשר: <bdi>${esc(r.item.s)}</bdi> · ${esc(r.item.d)}${r.item.p != null ? ` · ${money(r.item.p)}` : ''}</div>
+      <button class="linkish" data-act="new" data-l="${l.id}">זה לא אותו פריט, פתח פריט חדש</button>`;
+  } else if (r.kind === 'maybe') {
+    body = `<div class="meta">אולי זה אחד מאלה. בחר, או סמן שזה פריט חדש:</div>
+      <div class="chips">${r.m.cands.map((c) => `<button class="chip" data-act="pick" data-l="${l.id}" data-s="${esc(c.s)}"><bdi>${esc(c.s)}</bdi> · ${esc(c.d)}</button>`).join('')}
+      <button class="chip" data-act="new" data-l="${l.id}">פריט חדש</button></div>`;
+  } else if (r.kind === 'new') {
+    if (!l.sku && (l.general || l.model)) { l.sku = E.newSku(ix.index, l.general ? '' : l.make, l.general ? '' : l.model); rsave(); }
+    const sale = l.sale ?? (ix.markup && l.cost ? Math.round(l.cost * ix.markup) : null);
+    body = `<div class="chips"><button class="chip ${l.general ? 'on' : ''}" data-act="general" data-l="${l.id}">פריט כללי (שמן, נוזל...)</button>
+        <button class="chip ${!l.general && l.model ? 'on' : ''}" data-act="car" data-l="${l.id}">${l.model ? esc(l.modelDesc || `${l.make}-${l.model}`) : 'בחר דגם רכב'}</button></div>
+      <div class="msearch" id="ms-${l.id}" hidden><input class="input text" data-f="mq" data-l="${l.id}" placeholder="חפש דגם, למשל אלנטרה" autocomplete="off"><div class="list" id="mr-${l.id}"></div></div>
+      ${l.general || l.model ? `<div class="row" style="gap:8px">
+        <label class="field" style="flex:1"><span>מק"ט חדש בנשר</span><input class="input text ltr" data-f="sku" data-l="${l.id}" value="${esc(l.sku)}"></label>
+        <label class="field" style="flex:1"><span>מחיר מכירה</span><input class="input text ltr" data-f="sale" data-l="${l.id}" inputmode="decimal" value="${sale ?? ''}" placeholder="${ix.markup ? '' : 'לא חובה'}"></label></div>
+        <label class="field"><span>תיאור בנשר</span><input class="input text" data-f="newDesc" data-l="${l.id}" value="${esc(l.newDesc || defaultDesc(l))}"></label>` : '<div class="meta">בחר אם זה פריט כללי או של דגם מסוים.</div>'}`;
+  }
+  return `<div class="card rline"><div class="row spaced"><span class="status ${badge[0]}">${badge[1]}</span>
+      <button class="linkish" data-act="${l.choice === 'skip' ? 'unskip' : 'skip'}" data-l="${l.id}">${l.choice === 'skip' ? 'החזר' : 'הסר שורה'}</button></div>
+    <label class="field"><span>תיאור</span><input class="input text" data-f="desc" data-l="${l.id}" value="${esc(l.desc)}"></label>
+    <div class="row" style="gap:8px">
+      <label class="field" style="flex:2"><span>מק"ט ספק</span><input class="input text ltr" data-f="code" data-l="${l.id}" value="${esc(l.code)}"></label>
+      <label class="field" style="flex:1"><span>כמות</span><input class="input text ltr" data-f="qty" data-l="${l.id}" inputmode="decimal" value="${esc(l.qty)}"></label>
+      <label class="field" style="flex:1.3"><span>מחיר יח'</span><input class="input text ltr" data-f="cost" data-l="${l.id}" inputmode="decimal" value="${l.cost ?? ''}"></label>
+    </div>${body}</div>`;
+}
+function defaultDesc(l) {
+  if (l.general || !l.modelDesc) return l.desc.slice(0, 40);
+  // "מסנן מזגן ELANTRA" + "ELANTRA HEV PREMIUM FL" -> "מסנן מזגן ELANTRA HEV PREMIUM FL"
+  const inModel = new Set(l.modelDesc.toUpperCase().split(/\s+/));
+  const own = l.desc.split(/\s+/).filter((w) => !inModel.has(w.toUpperCase())).join(' ');
+  return `${own} ${l.modelDesc}`.trim().slice(0, 40);
+}
+const num = (v) => { const n = Number(String(v).replace(/[^\d.]/g, '')); return String(v).trim() === '' || !Number.isFinite(n) ? null : n; };
+
+function bindReceipt(ix, render) {
+  const find = (id) => rdraft.lines.find((l) => l.id === id);
+  const head = () => { rdraft.supplier = $('#rsup').value.trim(); rdraft.docNo = $('#rdoc').value.trim(); rdraft.date = $('#rdate').value.trim(); rsave(); };
+  ['#rsup', '#rdoc', '#rdate'].forEach((s) => ($(s).onchange = head));
+  // fields: save on every key, re-check against Nesher when a field that decides the match is left
+  document.querySelectorAll('[data-f]').forEach((inp) => {
+    const l = find(inp.dataset.l), f = inp.dataset.f;
+    if (f === 'mq') {
+      inp.oninput = () => {
+        const box = document.getElementById(`mr-${l.id}`);
+        box.innerHTML = E.searchModels(DATA.models, inp.value, 6).map((m) =>
+          `<button class="opt" data-k="${esc(m.make)}|${esc(m.model)}"><b>${esc(m.desc)}</b><small>${esc(m.makeName)} · ${esc(m.make)}-${esc(m.model)}</small></button>`).join('');
+        box.querySelectorAll('.opt').forEach((b) => b.addEventListener('pointerdown', (e) => {
+          e.preventDefault();
+          const [make, model] = b.dataset.k.split('|');
+          const m = DATA.models.find((x) => x.make === make && x.model === model);
+          Object.assign(l, { make, model, modelDesc: m?.desc ?? '', general: false, sku: '', newDesc: '' });
+          rsave(); render();
+        }));
+      };
+      return;
+    }
+    inp.oninput = () => {
+      l[f] = f === 'qty' || f === 'cost' || f === 'sale' ? num(inp.value) : inp.value;
+      if (f === 'qty' && l.qty == null) l.qty = inp.value; // keep what was typed while editing
+      rsave();
+    };
+    // redraw after the focus has moved on, so the next field keeps it
+    if (f === 'desc' || f === 'code') inp.onchange = () => { if (l.choice === 'new' || l.choice === 'exists') l.choice = null; rsave(); setTimeout(render, 0); };
+  });
+  document.querySelectorAll('[data-act]').forEach((b) => b.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    const l = find(b.dataset.l);
+    const act = b.dataset.act;
+    if (act === 'pick') l.choice = b.dataset.s;
+    if (act === 'new') { l.choice = 'new'; }
+    if (act === 'skip') l.choice = 'skip';
+    if (act === 'unskip') l.choice = null;
+    if (act === 'general') Object.assign(l, { general: true, make: '', model: '', modelDesc: '', sku: '', newDesc: '' });
+    if (act === 'car') { const box = document.getElementById(`ms-${l.id}`); box.hidden = false; box.querySelector('input').focus(); return; }
+    rsave(); render();
+  }));
+  $('#radd').onclick = () => { rdraft.lines.push(newLine()); rsave(); render(); setTimeout(() => document.querySelector('.rline:last-of-type [data-f="desc"]')?.focus(), 50); };
+  $('#rdrop').onclick = () => { store.set('rdraft', null); rdraft = null; go(null); };
+
+  // photos: each page is read and its lines are added
+  const input = $('#rp'), label = input.closest('.photo'), note = $('#rnote');
+  const use = async (url) => {
+    if (!url) return;
+    rdraft.photos.push(url); rsave();
+    note.hidden = false; note.textContent = 'קורא את הקבלה... זה לוקח עד חצי דקה.';
+    $('#rsend') && ($('#rsend').disabled = true);
+    const r = await recognize(url, 'receipt');
+    if (!r?.lines?.length) {
+      render();
+      $('#rnote').hidden = false;
+      $('#rnote').textContent = CLOUD ? 'לא הצלחתי לקרוא שורות מהתמונה. נסה לצלם שוב קרוב יותר ובאור טוב, או הוסף את השורות ביד.' : 'קריאת קבלות עובדת רק כשמחוברים. הוסף את השורות ביד.';
+      return;
+    }
+    if (!rdraft.supplier && r.supplier) rdraft.supplier = r.supplier;
+    if (!rdraft.docNo && r.docNo) rdraft.docNo = r.docNo;
+    if (!rdraft.date && r.date) rdraft.date = r.date;
+    r.lines.forEach((x) => rdraft.lines.push(newLine(x)));
+    rsave(); render();
+    $('#rnote').hidden = false;
+    $('#rnote').textContent = `נקראו ${r.lines.length} שורות. בדוק שהמק"טים והכמויות נכונים.`;
+  };
+  input.onchange = async () => use(await readPhoto(input, 2000));
+  label.addEventListener('click', (e) => {
+    if (e.target === input || !hasCamera()) return;
+    e.preventDefault();
+    openCamera(use, () => input.click(), 2000);
+  });
+
+  $('#rsend').onclick = () => {
+    head();
+    $('#rsend').disabled = true;
+    const lines = [], newItems = [];
+    for (const l of rdraft.lines) {
+      const r = resolve(l, ix);
+      if (r.kind === 'skip') continue;
+      const base = { code: l.code, desc: l.desc, qty: num(l.qty) ?? 1, cost: l.cost };
+      if (r.kind === 'exists') { lines.push({ ...base, status: 'exists', sku: r.item.s, vnd: r.item.v ?? null }); continue; }
+      const item = {
+        sku: l.sku, vnd: l.general ? '1' : l.make, make: l.general ? null : l.make, model: l.general ? null : l.model,
+        general: !!l.general, desc: (l.newDesc || defaultDesc(l)).slice(0, 40), unit: null,
+        cost: l.cost, price: l.sale ?? (ix.markup && l.cost ? Math.round(l.cost * ix.markup) : null),
+        supplier: rdraft.supplier || null, supplierCode: l.code || null,
+      };
+      newItems.push(item);
+      lines.push({ ...base, status: 'new', sku: item.sku, vnd: item.vnd });
+    }
+    const rec = { id: rdraft.id, createdAt: rdraft.createdAt, supplier: rdraft.supplier, docNo: rdraft.docNo, date: rdraft.date,
+      lines, newItems, status: 'review' };
+    if (CLOUD) cloud.queueReceipt(rec, rdraft.photos);
+    else { const all = store.get('receipts', []); if (!all.some((x) => x.id === rec.id)) { all.push(rec); store.set('receipts', all); } }
+    store.set('rdraft', null); rdraft = null;
     go(null);
   };
 }

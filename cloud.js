@@ -193,3 +193,55 @@ export async function recentTerms() {
     return (data ?? []).flatMap((r) => [r.kit_name, ...(r.add_ons ?? [])]).filter(Boolean);
   } catch { return []; }
 }
+
+// ---------- supplier receipts: same outbox pattern as intakes
+const RBOX = 'rbox';
+export function queueReceipt(rec, photos) {
+  const box = local.get(RBOX, []);
+  if (!box.some((x) => x.rec.id === rec.id)) box.push({ rec, photos });
+  local.set(RBOX, box);
+  return flushReceipts();
+}
+export const pendingReceipts = () => local.get(RBOX, []).map((x) => x.rec);
+let rflushing = null;
+export function flushReceipts() {
+  if (!sb || rflushing) return rflushing ?? Promise.resolve();
+  rflushing = (async () => {
+    let box = local.get(RBOX, []);
+    for (const item of [...box]) {
+      try {
+        const paths = [];
+        for (const [i, dataUrl] of (item.photos ?? []).entries()) {
+          const path = `receipts/${item.rec.id}/${i + 1}.jpg`;
+          const blob = await (await fetch(dataUrl)).blob();
+          const { error } = await sb.storage.from('intake-photos').upload(path, blob, { contentType: 'image/jpeg', upsert: true });
+          if (error) throw error;
+          paths.push(path);
+        }
+        const r = item.rec;
+        const { error } = await sb.from('receipts').upsert({
+          id: r.id, created_at: r.createdAt, supplier: r.supplier || null, doc_no: r.docNo || null, doc_date: r.date || null,
+          lines: r.lines, new_items: r.newItems, photos: paths, status: 'review',
+        }, { onConflict: 'id', ignoreDuplicates: true });
+        if (error) throw error;
+        box = box.filter((x) => x.rec.id !== r.id);
+        local.set(RBOX, box);
+      } catch {
+        break;
+      }
+    }
+  })().finally(() => { rflushing = null; });
+  return rflushing;
+}
+export async function recentReceipts() {
+  flushReceipts();
+  const { data, error } = await sb.from('receipts').select('id, created_at, supplier, doc_no, lines, new_items, status, error')
+    .order('created_at', { ascending: false }).limit(5);
+  if (error) throw error;
+  return data.map((r) => ({ id: r.id, createdAt: r.created_at, supplier: r.supplier, docNo: r.doc_no, lines: r.lines,
+    newItems: r.new_items, status: r.status, error: r.error }));
+}
+export async function setReceiptStatus(id, status) {
+  const { error } = await sb.from('receipts').update({ status, updated_at: new Date().toISOString() }).eq('id', id);
+  if (error) throw new Error(error.message);
+}

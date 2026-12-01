@@ -34,13 +34,14 @@ export async function lookupPlate(plate) {
 }
 
 /**
- * Read a photo: kind = 'plate' -> { plate }, 'odometer' -> { km }.
+ * Read a photo: kind = 'plate' -> { plate }, 'odometer' -> { km },
+ * 'receipt' -> { supplier, docNo, date, lines: [{ code, desc, qty, price }] }.
  * Runs on the cloud backend with Claude's vision model (the API key stays on the server).
  */
 export async function recognize(dataUrl, kind) {
   if (!cloud.isCloud() || !dataUrl) return null;
   try {
-    return await withTimeout(cloud.recognizeCloud(kind, dataUrl), 20000);
+    return await withTimeout(cloud.recognizeCloud(kind, dataUrl), kind === 'receipt' ? 120000 : 20000);
   } catch {
     return null;
   }

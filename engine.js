@@ -217,3 +217,78 @@ export function buildTerms(...sources) {
   }
   return [...m].map(([text, count]) => ({ text, count }));
 }
+
+// ---------- supplier receipts: is this part already in Nesher?
+
+/** Catalogue numbers compare without dashes, spaces, dots or case: "26300-35505" = "2630035505". */
+export function normCode(code) {
+  return String(code ?? '').toUpperCase().replace(/[^0-9A-Z֐-׿]/g, '');
+}
+
+/** Index the Nesher item list once: by item number and by any barcode / alternate number. */
+export function indexItems(items) {
+  const byCode = new Map();
+  const add = (k, it) => { if (k) { const a = byCode.get(k); if (a) { if (!a.includes(it)) a.push(it); } else byCode.set(k, [it]); } };
+  for (const it of items) {
+    add(normCode(it.s), it);
+    if (it.b) String(it.b).split(/[;,|]/).map(normCode).filter((b) => b.length >= 3).forEach((b) => add(b, it));
+  }
+  const words = items.map((it) => new Set(tokens(it.d ?? '').map((w) => stem(w.toLowerCase()))));
+  return { items, byCode, words };
+}
+
+/**
+ * One receipt line -> { status: 'exists' | 'maybe' | 'new', item, cands }.
+ * 'exists' only on a catalogue-number match; a description that looks alike is only a suggestion ('maybe'),
+ * because the same words fit many cars and the mechanic has to confirm it.
+ */
+export function matchLine(index, line, limit = 3) {
+  const code = normCode(line.code);
+  const byCode = code ? index.byCode.get(code) : null;
+  if (byCode?.length) return { status: 'exists', item: byCode[0], cands: [] };
+  const q = [...new Set(tokens(line.desc ?? '').map((w) => stem(w.toLowerCase())))];
+  if (!q.length) return { status: 'new', item: null, cands: [] };
+  const scored = [];
+  index.items.forEach((it, i) => {
+    const w = index.words[i];
+    let hit = 0;
+    for (const t of q) if (w.has(t)) hit++;
+    // most of the receipt's words must appear; among those, the shorter (more exact) name wins
+    if (hit < Math.min(2, q.length) || hit / q.length < 0.5) return;
+    scored.push({ it, score: hit / q.length - 0.01 * w.size });
+  });
+  scored.sort((a, b) => b.score - a.score);
+  // the same item number is often listed under several makers: show it once
+  const seen = new Set();
+  const cands = scored.map((x) => x.it).filter((it) => !seen.has(it.s) && seen.add(it.s)).slice(0, limit);
+  return { status: cands.length ? 'maybe' : 'new', item: null, cands };
+}
+
+/**
+ * A new Nesher item number in the garage's format: make-model-NNNN for a car part,
+ * GEN-NNNN for a general material (oil, coolant, seal ring...). Never one that already exists.
+ */
+export function newSku(index, make, model, rnd = Math.random) {
+  const prefix = make && model ? `${make}-${model}-` : 'GEN-';
+  for (let i = 0; i < 200; i++) {
+    const sku = prefix + String(1000 + Math.floor(rnd() * 9000));
+    if (!index.byCode.has(normCode(sku))) return sku;
+  }
+  return prefix + Date.now().toString().slice(-6);
+}
+
+/** Usual sale/cost ratio in Nesher, to propose a sale price from the receipt cost; null if not enough data. */
+export function usualMarkup(items) {
+  const r = items.filter((it) => it.p > 0 && it.c > 0).map((it) => it.p / it.c).filter((x) => x >= 1 && x <= 5).sort((a, b) => a - b);
+  return r.length >= 20 ? Math.round(r[Math.floor(r.length / 2)] * 100) / 100 : null;
+}
+
+/** Until the full Nesher list is exported, the part lines of the kits are the known items. */
+export function itemsFromKits(kits) {
+  const seen = new Map();
+  for (const k of kits) for (const l of k.lines) {
+    if (l.type !== 'part' || seen.has(l.sku)) continue;
+    seen.set(l.sku, { s: l.sku, v: l.vnd, d: l.desc, p: l.price ?? null, u: l.unit });
+  }
+  return [...seen.values()];
+}
