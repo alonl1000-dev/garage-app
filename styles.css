@@ -46,6 +46,7 @@ button, input, textarea { font: inherit; color: inherit; }
 }
 .top h1 { font-size: 19px; margin: 0; flex: 1; font-weight: 650; }
 .icon-btn { background: none; border: 0; color: #fff; font-size: 24px; padding: 4px 8px; min-width: 44px; min-height: 44px; }
+.rcpt-btn { font-size: 21px; min-width: 40px; padding: 4px 6px; }
 .pill { font-size: 12.5px; padding: 4px 10px; border-radius: 99px; background: rgba(255,255,255,.14); white-space: nowrap; }
 .pill.ok::before, .pill.off::before { content: "●"; margin-inline-end: 5px; }
 .pill.ok::before { color: #4cd38a; }

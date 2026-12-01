@@ -53,17 +53,22 @@ function setBar(html) { $('#bar').innerHTML = html; }
 function view(html) { $('#view').innerHTML = html; window.scrollTo(0, 0); }
 
 let stepIndex = null;
+let receiptReturn = null; // the screen the receipt button was pressed on
 function go(step) {
+  if (step === 'receipt') receiptReturn = stepIndex >= 0 ? STEPS[stepIndex] : null;
   stepIndex = step == null ? null : STEPS.indexOf(step);
+  $('#rcpt-top').hidden = step === 'receipt';
   setSteps(stepIndex >= 0 ? stepIndex : null);
   if (step !== null && unsubscribe) { unsubscribe(); unsubscribe = null; }
   ({ home, plate, vehicle, km, service, complaint, summary, receipt }[step ?? 'home'])();
 }
 $('#back').addEventListener('click', () => {
   if (stepIndex == null) return;
-  if (stepIndex === -1) { go(null); return; } // receipt screen
+  if (stepIndex === -1) { leaveReceipt(); return; } // receipt screen
   if (stepIndex === 0) { if (confirmLeave()) go(null); } else go(STEPS[stepIndex - 1]);
 });
+function leaveReceipt() { go(receiptReturn); }
+$('#rcpt-top').addEventListener('click', () => { if (stepIndex !== -1) go('receipt'); });
 function confirmLeave() { return true; } // drafts are kept, nothing is lost by leaving
 
 // ---------- home
@@ -152,6 +157,7 @@ async function refreshPcStatus() {
 function login(msg) {
   setHeader('כניסה', false);
   $('#pc-status').hidden = true;
+  $('#rcpt-top').hidden = true;
   setSteps(null);
   view(`
     <h2>כניסה למערכת</h2><p class="sub">כל עובד נכנס עם המשתמש שלו.</p>
@@ -736,7 +742,7 @@ function bindReceipt(ix, render) {
     rsave(); render();
   }));
   $('#radd').onclick = () => { rdraft.lines.push(newLine()); rsave(); render(); setTimeout(() => document.querySelector('.rline:last-of-type [data-f="desc"]')?.focus(), 50); };
-  $('#rdrop').onclick = () => { store.set('rdraft', null); rdraft = null; go(null); };
+  $('#rdrop').onclick = () => { store.set('rdraft', null); rdraft = null; leaveReceipt(); };
 
   // photos: each page is read and its lines are added
   const input = $('#rp'), label = input.closest('.photo'), note = $('#rnote');
@@ -790,7 +796,7 @@ function bindReceipt(ix, render) {
     if (CLOUD) cloud.queueReceipt(rec, rdraft.photos);
     else { const all = store.get('receipts', []); if (!all.some((x) => x.id === rec.id)) { all.push(rec); store.set('receipts', all); } }
     store.set('rdraft', null); rdraft = null;
-    go(null);
+    leaveReceipt();
   };
 }
 
