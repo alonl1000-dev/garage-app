@@ -33,7 +33,7 @@ function newDraft() {
     createdAt: new Date().toISOString(),
     plate: '', platePhoto: null, gov: null, model: null,
     km: '', kmPhoto: null,
-    kitCode: null, customService: '', addOns: [], extraJobs: [], repairOnly: false,
+    kitCode: null, customService: '', addOns: [], extraJobs: [], extras: [], repairOnly: false,
     complaint: '', status: 'draft',
   };
 }
@@ -400,6 +400,14 @@ function service() {
   const nearChip = near && !pool.some((k) => E.serviceNumbers(k.service).includes(near));
   const custom = draft.customService;
   const isNear = near && custom === `טיפול ${near}`;
+  // common extras: brakes always once a service is picked; flushing when the car is past the service mileage
+  draft.extras ??= [];
+  const svcText = sel ? sel.service : (/^טיפול\s+(\d+)$/.exec(custom ?? '')?.[1] ?? null);
+  const hasService = !!(sel || /^טיפול\s+\d+$/.test(custom ?? ''));
+  const overdue = hasService && E.overdueForService(kmN, svcText);
+  if (!overdue && draft.extras.includes('flush')) draft.extras = draft.extras.filter((x) => x !== 'flush');
+  const offered = hasService ? E.EXTRAS.filter((x) => x.kind !== 'flush' || overdue) : [];
+  if (!hasService && draft.extras.length) draft.extras = [];
   view(`
     <h2>${esc(draft.model.desc)}</h2><p class="sub">${esc(why)}</p>
     ${sel ? kitCard(sel, true) + (twin && sel.make === twin.make && sel.model === twin.model ? '<div class="note">קיט של דגם אחר עם אותו מנוע. בנשר יש להוסיף את השורות ידנית.</div>' : '') : ''}
@@ -407,6 +415,9 @@ function service() {
     ${pool.length || nearChip ? `<div class="field"><span>${own.length ? 'טיפול אחר' : 'בחר טיפול'}</span><div class="chips">${pool
       .map((k) => `<button class="chip ${k.code === draft.kitCode ? 'on' : ''}" data-kit="${esc(k.code)}">${esc(k.service === 'כללי' ? 'כללי' : `טיפול ${k.service}`)}</button>`).join('')}${
       nearChip ? `<button class="chip ${isNear && !sel ? 'on' : ''}" data-near="${near}">טיפול ${near} (לפי ק"מ)</button>` : ''}</div></div>` : ''}
+    ${offered.length ? `<div class="field"><span>להציע ללקוח${overdue ? ` · עבר את הטיפול ב-${(kmN - E.serviceKm(svcText)).toLocaleString('he-IL')} ק"מ` : ''}</span><div class="chips">${offered
+      .map((x) => `<button class="chip ${draft.extras.includes(x.id) ? 'on' : ''}" data-extra="${x.id}">${esc(x.label)}</button>`).join('')}</div>
+      ${draft.extras.some((x) => x.startsWith('brake')) ? '<div class="meta">דיסק בלם ודסקיות אחוריות נכנסים בלי מק"ט. המכונאי או המנהל יזינו את הפריט בנשר.</div>' : ''}</div>` : ''}
     ${addOns.length ? `<div class="field"><span>נפוץ בדגם הזה</span><div class="chips">${addOns
       .map((a) => `<button class="chip ${draft.addOns.includes(a) ? 'on' : ''}" data-add="${esc(a)}">${esc(a)}</button>`).join('')}</div></div>` : ''}
     <label class="field"><span>טיפול או תיקון אחר</span>
@@ -422,6 +433,9 @@ function service() {
   }));
   document.querySelectorAll('[data-add]').forEach((b) => (b.onclick = () => {
     const a = b.dataset.add; draft.addOns = draft.addOns.includes(a) ? draft.addOns.filter((x) => x !== a) : [...draft.addOns, a]; save(); service();
+  }));
+  document.querySelectorAll('[data-extra]').forEach((b) => (b.onclick = () => {
+    draft.extras = E.toggleExtra(draft.extras, b.dataset.extra); save(); service();
   }));
   $('#repair').onclick = () => { draft.repairOnly = !draft.repairOnly; if (draft.repairOnly) { draft.kitCode = null; draft.customService = ''; } save(); service(); };
   const other = $('#other'), sugg = $('#sugg');
@@ -506,6 +520,7 @@ function draftLines() {
     lines.push(n ? { type: 'job', sku: '101', desc: `עבודה עבור ${draft.customService}`, qty: 1.2, unit: 'שעות', price: null }
       : { type: 'note', desc: draft.customService, qty: 1, price: 0 });
   }
+  for (const id of draft.extras ?? []) lines.push(...E.extraLines(id));
   for (const j of draft.extraJobs) lines.push({ type: 'job', sku: j.code || '', desc: j.desc, qty: j.hours ?? 1, hours: j.hours, price: j.price });
   for (const a of draft.addOns) lines.push({ type: 'note', desc: a, qty: 1, price: 0 });
   return { kit, lines };
@@ -521,7 +536,7 @@ function summary() {
     <p class="sub"><bdi>${kit ? esc(kit.name) : esc(draft.customService || 'תיקון')}</bdi>${draft.complaint ? ` · ${esc(draft.complaint)}` : ''}</p>
     <div class="card"><table class="lines">${lines.map((l) => {
       const p = l.type === 'note' ? null : E.linePrice(l);
-      return `<tr><td>${esc(l.desc)}${l.type === 'note' ? ' <span class="meta">(לבדיקה)</span>' : ''}<div class="sku">${esc(l.sku)}${l.type !== 'note' ? ` · ${l.qty} ${esc(l.unit ?? (l.type === 'job' ? 'שעות' : ''))}` : ''}</div></td>
+      return `<tr><td>${esc(l.desc)}${l.type === 'note' ? ' <span class="meta">(לבדיקה)</span>' : ''}${l.manual ? ' <span class="meta">(פריט יוזן בנשר)</span>' : ''}<div class="sku">${esc(l.sku)}${l.type !== 'note' ? ` · ${l.qty} ${esc(l.unit ?? (l.type === 'job' ? 'שעות' : ''))}` : ''}</div></td>
         <td class="num">${p == null ? (l.type === 'note' ? '' : '—') : money(p)}</td></tr>`;
     }).join('') || '<tr><td class="meta">אין שורות</td></tr>'}</table>
       <div class="total"><span>הערכה</span><span>${money(est.total)}</span></div>

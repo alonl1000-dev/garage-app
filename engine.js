@@ -292,3 +292,70 @@ export function itemsFromKits(kits) {
   }
   return [...seen.values()];
 }
+
+// ---------- common extras offered with every service: brakes and flushing
+
+/** Over the service mileage by more than this many km -> offer flushing + oil additive. */
+export const FLUSH_AFTER_KM = 1500;
+
+export const EXTRAS = [
+  { id: 'brakeF-turn', axle: 'F', kind: 'turn', label: 'בלמים קדמי + חריטה' },
+  { id: 'brakeR-turn', axle: 'R', kind: 'turn', label: 'בלמים אחורי + חריטה' },
+  { id: 'brakeF-disc', axle: 'F', kind: 'disc', label: 'בלמים קדמי + דיסק חדש' },
+  { id: 'brakeR-disc', axle: 'R', kind: 'disc', label: 'בלמים אחורי + דיסק חדש' },
+  { id: 'flush', kind: 'flush', label: 'פלאשינג + תוסף שמן' },
+];
+
+const AXLE = { F: 'קדמי', R: 'אחורי' };
+// Nesher items (vendor 1 = general). The rear pad set has no general item yet: the mechanic enters it.
+const PADS = { F: { sku: '7', vnd: '1', desc: 'סט דיסקיות קדמי', price: 234 }, R: null };
+const TURNING = { sku: '6', vnd: '1', desc: 'חריטה צלחות', price: 60 };
+const FLUSHING = { sku: '10', vnd: '1', desc: 'פלאשינג', price: 140 };
+const OIL_ADDITIVE = { sku: '260027', vnd: '1', desc: 'תוסף שמן (מונע עשן)', price: 120 };
+
+const part = (it, qty) => ({ type: 'part', sku: it.sku, vnd: it.vnd, desc: it.desc, qty, unit: "יח'", price: it.price ?? null });
+/** A part line without an item number: the mechanic or manager picks the item in Nesher. */
+const manualPart = (desc, qty) => ({ type: 'part', sku: '', vnd: '', desc, qty, unit: "יח'", price: null, manual: true });
+
+/**
+ * Lines for one extra. picks (optional): { discF, discR, padsR } -> a Nesher item { s, v, d, p } for this car.
+ * Brakes: wheel off/on labor 0.8 h + pad set; with turning 2 x turning, with a new disc 2 x disc (no turning).
+ * Flushing: only the parts, no labor.
+ */
+export function extraLines(id, picks = {}) {
+  const x = EXTRAS.find((e) => e.id === id);
+  if (!x) return [];
+  if (x.kind === 'flush') return [part(FLUSHING, 1), part(OIL_ADDITIVE, 1)];
+  const a = x.axle, name = AXLE[a];
+  const fromItem = (it) => ({ sku: it.s, vnd: it.v ?? '1', desc: it.d, price: it.p ?? null });
+  const lines = [{ type: 'job', sku: '', desc: `פרו"ה בלמים ${name}`, qty: 0.8, unit: 'שעות', price: null }];
+  const padPick = picks[`pads${a}`];
+  const pads = padPick ? fromItem(padPick) : PADS[a];
+  lines.push(pads ? part(pads, 1) : manualPart(`סט דסקיות בלם ${name}`, 1));
+  if (x.kind === 'turn') lines.push(part(TURNING, 2));
+  else {
+    const disc = picks[`disc${a}`];
+    lines.push(disc ? part(fromItem(disc), 2) : manualPart(`דיסק בלם ${name}`, 2));
+  }
+  return lines;
+}
+
+/** Front and rear each take one brake option: picking one replaces the other on the same axle. */
+export function toggleExtra(list, id) {
+  const x = EXTRAS.find((e) => e.id === id);
+  if (list.includes(id)) return list.filter((i) => i !== id);
+  const keep = x?.axle ? list.filter((i) => EXTRAS.find((e) => e.id === i)?.axle !== x.axle) : list;
+  return [...keep, id];
+}
+
+/** The service mileage (thousands -> km) of a picked service, e.g. "120+135" -> 135,000; null if unknown. */
+export function serviceKm(service) {
+  const n = serviceNumbers(service);
+  return n.length ? Math.max(...n) * 1000 : null;
+}
+
+/** Flushing is offered when the odometer is past the service by more than FLUSH_AFTER_KM. */
+export function overdueForService(km, service) {
+  const s = serviceKm(service), k = Number(km);
+  return s != null && Number.isFinite(k) && k > 0 && k - s > FLUSH_AFTER_KM;
+}
