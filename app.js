@@ -478,7 +478,10 @@ function service() {
   other.onchange = () => { if (!picked && other.value.trim()) service(); }; // redraw the picked card when the field is left
   if (CLOUD && !CLOUD_TERMS) cloud.recentTerms().then((t) => { CLOUD_TERMS = t; if (document.activeElement === other) showSugg(); });
   setBar(`<button class="btn primary" id="next" ${canGo() ? '' : 'disabled'}>המשך</button>`);
-  $('#next').onclick = () => go('complaint');
+  $('#next').onclick = () => {
+    if (picked && other.value.trim()) { addOther(other.value); } // typed but not added yet: add it, don't lose it
+    go('complaint');
+  };
 }
 
 function kitCard(k, picked) {
