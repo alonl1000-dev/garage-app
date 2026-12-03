@@ -405,13 +405,16 @@ function service() {
   const svcText = sel ? sel.service : (/^טיפול\s+(\d+)$/.exec(custom ?? '')?.[1] ?? null);
   const hasService = !!(sel || /^טיפול\s+\d+$/.test(custom ?? ''));
   const overdue = hasService && E.overdueForService(kmN, svcText);
-  if (!overdue && draft.extras.includes('flush')) draft.extras = draft.extras.filter((x) => x !== 'flush');
-  const offered = hasService ? E.EXTRAS.filter((x) => x.kind !== 'flush' || overdue) : [];
-  if (!hasService && draft.extras.length) draft.extras = [];
+  // something is already chosen: the free-text field then ADDS to it instead of replacing it
+  const picked = !!(sel || custom || draft.repairOnly);
+  const flushOn = draft.extras.includes('flush');
+  const offered = picked ? E.EXTRAS.filter((x) => x.kind !== 'flush' || overdue || flushOn) : [];
+  if (!picked && draft.extras.length) draft.extras = [];
+  const added = draft.addOns.filter((a) => !addOns.includes(a));
   view(`
     <h2>${esc(draft.model.desc)}</h2><p class="sub">${esc(why)}</p>
     ${sel ? kitCard(sel, true) + (twin && sel.make === twin.make && sel.model === twin.model ? '<div class="note">קיט של דגם אחר עם אותו מנוע. בנשר יש להוסיף את השורות ידנית.</div>' : '') : ''}
-    ${!sel && custom ? `<div class="card pick"><div class="row spaced"><h3>${esc(custom)}</h3>${isNear ? '<span class="meta">לפי ק"מ, בלי קיט</span>' : ''}</div><div class="meta">בלי קיט מוכן. המכונאי יוסיף חלקים בנשר.</div></div>` : ''}
+    ${!sel && custom ? `<div class="card pick"><div class="row spaced"><h3>${esc(custom)}</h3>${isNear ? '<span class="meta">לפי ק"מ, בלי קיט</span>' : ''}<button class="linkish" id="clearCustom" type="button">שנה</button></div><div class="meta">בלי קיט מוכן. המכונאי יוסיף חלקים בנשר.</div></div>` : ''}
     ${pool.length || nearChip ? `<div class="field"><span>${own.length ? 'טיפול אחר' : 'בחר טיפול'}</span><div class="chips">${pool
       .map((k) => `<button class="chip ${k.code === draft.kitCode ? 'on' : ''}" data-kit="${esc(k.code)}">${esc(k.service === 'כללי' ? 'כללי' : `טיפול ${k.service}`)}</button>`).join('')}${
       nearChip ? `<button class="chip ${isNear && !sel ? 'on' : ''}" data-near="${near}">טיפול ${near} (לפי ק"מ)</button>` : ''}</div></div>` : ''}
@@ -420,8 +423,13 @@ function service() {
       ${draft.extras.some((x) => x.startsWith('brake')) ? '<div class="meta">דיסק בלם חדש נכנס בלי מק"ט. המכונאי או המנהל יזינו את הפריט בנשר.</div>' : ''}</div>` : ''}
     ${addOns.length ? `<div class="field"><span>נפוץ בדגם הזה</span><div class="chips">${addOns
       .map((a) => `<button class="chip ${draft.addOns.includes(a) ? 'on' : ''}" data-add="${esc(a)}">${esc(a)}</button>`).join('')}</div></div>` : ''}
-    <label class="field"><span>טיפול או תיקון אחר</span>
-      <input class="input text" id="other" autocomplete="off" placeholder="הקלד, למשל: החלפת רצועת תזמון" value="${esc(custom && !isNear ? custom : '')}"></label>
+    ${added.length ? `<div class="field"><span>נוסף</span><div class="chips">${added
+      .map((a) => `<button class="chip on" data-add="${esc(a)}">${esc(a)} ✕</button>`).join('')}</div></div>` : ''}
+    ${picked ? `<label class="field"><span>להוסיף עבודה או פריט</span>
+      <div class="row"><input class="input text grow" id="other" autocomplete="off" enterkeyhint="done" placeholder="הקלד, למשל: פלאשינג, החלפת מגבים">
+      <button class="btn ghost" id="addOther" type="button">הוסף</button></div></label>`
+    : `<label class="field"><span>טיפול או תיקון אחר</span>
+      <input class="input text" id="other" autocomplete="off" placeholder="הקלד, למשל: החלפת רצועת תזמון" value="${esc(custom && !isNear ? custom : '')}"></label>`}
     <div class="chips" id="sugg"></div>
     <button class="chip ${draft.repairOnly ? 'on' : ''}" id="repair" style="width:100%;margin-top:12px">תקלה / תיקון בלי טיפול</button>
   `);
@@ -441,20 +449,33 @@ function service() {
   const other = $('#other'), sugg = $('#sugg');
   const canGo = () => !!(draft.kitCode || draft.customService || draft.repairOnly || draft.addOns.length);
   const setOther = (text) => {
+    if (picked) return; // adding mode: nothing changes until "הוסף"
     draft.customService = text.trim();
     if (draft.customService) { draft.kitCode = null; draft.repairOnly = false; }
     save(); $('#next').disabled = !canGo();
   };
+  const addOther = (text) => {
+    const t = text.trim();
+    if (!t) return;
+    if (/פלאש|פלשינג|שטיפ|flush/i.test(t)) { if (!draft.extras.includes('flush')) draft.extras = E.toggleExtra(draft.extras, 'flush'); }
+    else if (!draft.addOns.includes(t)) draft.addOns = [...draft.addOns, t];
+    save(); service();
+  };
+  if ($('#clearCustom')) $('#clearCustom').onclick = () => { draft.customService = ''; save(); service(); };
+  if (picked) {
+    $('#addOther').onclick = () => addOther(other.value);
+    other.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); addOther(other.value); } };
+  }
   const showSugg = () => {
     const list = other.value.trim() ? E.suggestTerms(allTerms(), other.value, 6) : [];
     sugg.innerHTML = list.map((t) => `<button class="chip" type="button" data-term="${esc(t.text)}">${esc(t.text)}</button>`).join('');
     sugg.querySelectorAll('[data-term]').forEach((b) => {
       b.onpointerdown = (e) => e.preventDefault(); // keep the field focused so its change event doesn't redraw first
-      b.onclick = () => { other.value = b.dataset.term; setOther(other.value); service(); };
+      b.onclick = () => { if (picked) { addOther(b.dataset.term); return; } other.value = b.dataset.term; setOther(other.value); service(); };
     });
   };
   other.oninput = () => { setOther(other.value); showSugg(); };
-  other.onchange = () => { if (other.value.trim()) service(); }; // redraw the picked card when the field is left
+  other.onchange = () => { if (!picked && other.value.trim()) service(); }; // redraw the picked card when the field is left
   if (CLOUD && !CLOUD_TERMS) cloud.recentTerms().then((t) => { CLOUD_TERMS = t; if (document.activeElement === other) showSugg(); });
   setBar(`<button class="btn primary" id="next" ${canGo() ? '' : 'disabled'}>המשך</button>`);
   $('#next').onclick = () => go('complaint');
