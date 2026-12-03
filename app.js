@@ -14,7 +14,7 @@ const store = {
 
 let DATA = { kits: [], models: [], jobs: [], engines: {}, terms: [] };
 let CLOUD_TERMS = null; // typed services/repairs from earlier intakes, loaded once
-const STEPS = ['plate', 'vehicle', 'km', 'service', 'complaint', 'summary'];
+const STEPS = ['plate', 'vehicle', 'customer', 'km', 'service', 'complaint', 'summary'];
 let draft = null;
 
 let CLOUD = false;
@@ -32,6 +32,7 @@ function newDraft() {
     id: crypto.randomUUID?.() ?? String(Date.now()),
     createdAt: new Date().toISOString(),
     plate: '', platePhoto: null, gov: null, model: null,
+    customer: null, orderPhoto: null, // customer = { type: 'existing' | 'albar' | 'other', name, phone, orderNo }
     km: '', kmPhoto: null,
     kitCode: null, customService: '', addOns: [], extraJobs: [], extras: [], repairOnly: false,
     complaint: '', status: 'draft',
@@ -60,12 +61,15 @@ function go(step) {
   $('#rcpt-top').hidden = step === 'receipt';
   setSteps(stepIndex >= 0 ? stepIndex : null);
   if (step !== null && unsubscribe) { unsubscribe(); unsubscribe = null; }
-  ({ home, plate, vehicle, km, service, complaint, summary, receipt }[step ?? 'home'])();
+  ({ home, plate, vehicle, customer, km, service, complaint, summary, receipt }[step ?? 'home'])();
 }
 $('#back').addEventListener('click', () => {
   if (stepIndex == null) return;
   if (stepIndex === -1) { leaveReceipt(); return; } // receipt screen
-  if (stepIndex === 0) { if (confirmLeave()) go(null); } else go(STEPS[stepIndex - 1]);
+  if (stepIndex === 0) { if (confirmLeave()) go(null); return; }
+  const prev = STEPS[stepIndex - 1];
+  // the customer step was skipped for a vehicle Nesher already knows
+  go(prev === 'customer' && draft?.customer?.type === 'existing' && draft.customer.auto ? 'vehicle' : prev);
 });
 function leaveReceipt() { go(receiptReturn); }
 $('#rcpt-top').addEventListener('click', () => { if (stepIndex !== -1) go('receipt'); });
@@ -243,7 +247,8 @@ function openCamera(onShot, onGallery, maxSide = 1280) {
 }
 const hasCamera = () => !!navigator.mediaDevices?.getUserMedia && window.isSecureContext;
 
-function bindPhoto(id, key, kind, note, apply) {
+function bindPhoto(id, key, kind, note, apply, opts = {}) {
+  const maxSide = opts.maxSide ?? 1280;
   const input = document.getElementById(id);
   const label = input.closest('.photo');
   const use = async (url) => {
@@ -253,13 +258,13 @@ function bindPhoto(id, key, kind, note, apply) {
     const img = new Image(); img.src = draft[key]; img.alt = ''; label.prepend(img);
     note.hidden = false; note.textContent = 'מזהה מהתמונה...';
     const ok = apply(await recognize(draft[key], kind));
-    note.textContent = ok ? 'זוהה מהתמונה. בדוק שהמספר נכון.' : 'זיהוי אוטומטי עוד לא מחובר. הקלד את המספר.';
+    note.textContent = ok ? (opts.okText ?? 'זוהה מהתמונה. בדוק שהמספר נכון.') : (opts.failText ?? 'זיהוי אוטומטי עוד לא מחובר. הקלד את המספר.');
   };
-  input.onchange = async () => use(await readPhoto(input));
+  input.onchange = async () => use(await readPhoto(input, maxSide));
   label.addEventListener('click', (e) => {
     if (e.target === input || !hasCamera()) return; // let the browser open its own picker
     e.preventDefault();
-    openCamera(use, () => input.click());
+    openCamera(use, () => input.click(), maxSide);
   });
 }
 
@@ -326,10 +331,69 @@ function pickModel(k) {
   draft.model = { make, model, desc: m?.desc ?? '' };
   if (CLOUD) cloud.rememberVehicle(draft.plate, { make, model, desc: m?.desc ?? '' }, draft.gov);
   else { const v = store.get('vehicles', {}); v[draft.plate] = { make, model }; store.set('vehicles', v); }
-  save(); go('km');
+  save(); go('customer');
 }
 
-// ---------- step 3: km
+// ---------- step 3: customer (only for a vehicle that is not in Nesher yet)
+const ALBAR_NO = '1893';
+async function customer() {
+  setHeader('לקוח', true);
+  view(`<h2><span class="plate">${esc(E.formatPlate(draft.plate))}</span></h2><p class="sub">בודק אם הרכב קיים בנשר...</p>`);
+  setBar('');
+  const inNesher = CLOUD ? await cloud.nesherVehicle(draft.plate) : null; // true | false | null (unknown)
+  if (stepIndex !== STEPS.indexOf('customer')) return; // the user left meanwhile
+  if (inNesher === true) { draft.customer = { type: 'existing', auto: true }; save(); go('km'); return; }
+  if (!draft.customer || draft.customer.auto) draft.customer = { type: 'albar', name: '', phone: '', orderNo: '' };
+  const c = draft.customer;
+  const render = () => {
+    const tab = (t, label) => `<button class="chip ${c.type === t ? 'on' : ''}" data-t="${t}" type="button">${label}</button>`;
+    view(`
+      <h2><span class="plate">${esc(E.formatPlate(draft.plate))}</span></h2>
+      <p class="sub">${inNesher === false ? 'רכב חדש: הוא עוד לא קיים בנשר.' : 'לא ידוע אם הרכב קיים בנשר. אם הוא כבר היה במוסך, בחר "קיים בנשר".'}</p>
+      <div class="chips" id="ctype">${tab('albar', 'אלבר')}${tab('other', 'לקוח אחר')}${inNesher === false ? '' : tab('existing', 'קיים בנשר')}</div>
+      ${c.type === 'albar' ? `${photoBox('op', 'צילום הזמנת עבודה של אלבר', draft.orderPhoto)}<div class="note" id="opNote" hidden></div>` : ''}
+      ${c.type === 'existing' ? '<p class="sub">הלקוח והטלפונים יילקחו מנשר.</p>' : `
+        <label class="field"><span>${c.type === 'albar' ? 'שם הנהג' : 'שם הלקוח'}</span>
+          <input class="input text" id="cName" autocomplete="off" value="${esc(c.name)}"></label>
+        <label class="field"><span>טלפון</span>
+          <input class="input ltr" id="cPhone" inputmode="tel" autocomplete="off" placeholder="050-0000000" value="${esc(c.phone)}"></label>
+        ${c.type === 'albar' ? `<label class="field"><span>מספר הזמנה (לא חובה)</span>
+          <input class="input ltr" id="cOrder" autocomplete="off" value="${esc(c.orderNo)}"></label>` : ''}`}
+      <div class="note" id="cWarn" hidden></div>
+    `);
+    setBar(`<button class="btn primary" id="next">המשך</button>`);
+    $('#ctype').querySelectorAll('[data-t]').forEach((b) => (b.onclick = () => { c.type = b.dataset.t; save(); render(); }));
+    const name = $('#cName'), phone = $('#cPhone'), order = $('#cOrder'), warn = $('#cWarn');
+    if (name) name.oninput = () => { c.name = name.value; save(); };
+    if (phone) phone.oninput = () => { c.phone = phone.value.replace(/[^\d-]/g, ''); phone.value = c.phone; save(); };
+    if (order) order.oninput = () => { c.orderNo = order.value; save(); };
+    if (c.type === 'albar') {
+      bindPhoto('op', 'orderPhoto', 'order', $('#opNote'), (r) => {
+        if (!r || !Object.keys(r).length) return false;
+        if (r.name) { c.name = r.name; name.value = r.name; }
+        if (r.phone) { c.phone = r.phone; phone.value = r.phone; }
+        if (r.orderNo) { c.orderNo = r.orderNo; order.value = r.orderNo; }
+        if (r.km && !draft.km) draft.km = String(r.km);
+        if (r.work && !draft.complaint) draft.complaint = r.work;
+        if (r.plate && r.plate !== draft.plate) { warn.hidden = false; warn.textContent = `שים לב: בהזמנה כתוב רכב ${E.formatPlate(r.plate)}, לא ${E.formatPlate(draft.plate)}.`; }
+        save(); return true;
+      }, { maxSide: 2000, okText: 'נקרא מההזמנה. בדוק שהפרטים נכונים.', failText: 'לא הצלחתי לקרוא את ההזמנה. הקלד את הפרטים.' });
+    }
+    $('#next').onclick = () => {
+      const digits = (c.phone || '').replace(/\D/g, '');
+      if (c.type === 'other' && (!c.name.trim() || digits.length < 9)) {
+        warn.hidden = false; warn.textContent = 'ללקוח חדש צריך שם וטלפון.'; return;
+      }
+      if (c.type === 'albar' && digits && digits.length < 9) {
+        warn.hidden = false; warn.textContent = 'מספר הטלפון קצר מדי.'; return;
+      }
+      save(); go('km');
+    };
+  };
+  render();
+}
+
+// ---------- step 4: km
 function km() {
   setHeader('קילומטראז\'', true);
   view(`
@@ -339,15 +403,17 @@ function km() {
       <input class="input ltr" id="kmIn" inputmode="numeric" placeholder="0" value="${esc(draft.km)}"></label>
     <div class="note" id="kmNote" hidden></div>
   `);
-  setBar(`<button class="btn ghost" id="skip">דלג</button><button class="btn primary" id="next">המשך</button>`);
-  const inp = $('#kmIn');
-  inp.oninput = () => { inp.value = inp.value.replace(/\D/g, ''); };
+  // km is required: Nesher's work card needs it (Alon, 03/12)
+  setBar(`<button class="btn primary" id="next" disabled>המשך</button>`);
+  const inp = $('#kmIn'), next = $('#next');
+  const check = () => { next.disabled = !(Number(inp.value) > 0); };
+  inp.oninput = () => { inp.value = inp.value.replace(/\D/g, ''); check(); };
+  check();
   bindPhoto('kp', 'kmPhoto', 'odometer', $('#kmNote'), (r) => {
     if (!r?.km) return false;
-    inp.value = r.km; return true;
+    inp.value = r.km; check(); return true;
   });
-  $('#skip').onclick = () => { draft.km = ''; save(); go('service'); };
-  $('#next').onclick = () => { draft.km = inp.value; save(); go('service'); };
+  next.onclick = () => { draft.km = inp.value; save(); go('service'); };
 }
 
 // ---------- step 4: service
@@ -549,6 +615,16 @@ function draftLines() {
   for (const a of draft.addOns) lines.push({ type: 'note', desc: a, qty: 1, price: 0 });
   return { kit, lines };
 }
+function intakeCustomer() {
+  const c = draft.customer;
+  if (!c || c.type === 'existing') return c ? { type: 'existing' } : null;
+  return { type: c.type, customerNo: c.type === 'albar' ? ALBAR_NO : null, name: c.name.trim(), phone: (c.phone || '').replace(/\D/g, ''), orderNo: c.type === 'albar' ? c.orderNo.trim() : '' };
+}
+function customerLine() {
+  const c = intakeCustomer();
+  if (!c || c.type === 'existing') return '';
+  return `<div class="note">רכב חדש · ${c.type === 'albar' ? 'אלבר' : 'לקוח חדש'}${c.name ? ` · ${esc(c.name)}` : ''}${c.phone ? ` · <bdi>${esc(c.phone)}</bdi>` : ''}${c.orderNo ? ` · הזמנה ${esc(c.orderNo)}` : ''}</div>`;
+}
 function summary() {
   setHeader('סיכום', true);
   const { kit, lines } = draftLines();
@@ -558,6 +634,7 @@ function summary() {
       <span class="meta">${draft.km ? `${Number(draft.km).toLocaleString('he-IL')} ק"מ` : 'בלי ק"מ'}</span></div>
     <h2 style="margin-top:10px">${esc(draft.model.desc)}</h2>
     <p class="sub"><bdi>${kit ? esc(kit.name) : esc(draft.customService || 'תיקון')}</bdi>${draft.complaint ? ` · ${esc(draft.complaint)}` : ''}</p>
+    ${customerLine()}
     <div class="card"><table class="lines">${lines.map((l) => {
       const p = l.type === 'note' ? null : E.linePrice(l);
       return `<tr><td>${esc(l.desc)}${l.type === 'note' ? ' <span class="meta">(לבדיקה)</span>' : ''}${l.manual ? ' <span class="meta">(פריט יוזן בנשר)</span>' : ''}<div class="sku">${esc(l.sku)}${l.type !== 'note' ? ` · ${l.qty} ${esc(l.unit ?? (l.type === 'job' ? 'שעות' : ''))}` : ''}</div></td>
@@ -575,9 +652,10 @@ function summary() {
       make: draft.model.make, model: draft.model.model, modelDesc: draft.model.desc,
       kitCode: kit?.code ?? null, kitName: kit?.name ?? (draft.customService || null), repairOnly: draft.repairOnly,
       complaint: draft.complaint, addOns: draft.addOns, lines, estimate: est, status: 'queued',
+      customer: intakeCustomer(),
     };
     if (CLOUD) {
-      cloud.queueIntake(intake, { plate: draft.platePhoto, odometer: draft.kmPhoto });
+      cloud.queueIntake(intake, { plate: draft.platePhoto, odometer: draft.kmPhoto, order: draft.customer?.type === 'albar' ? draft.orderPhoto : null });
     } else {
       const all = store.get('intakes', []);
       if (!all.some((x) => x.id === intake.id)) { all.push(intake); store.set('intakes', all); }

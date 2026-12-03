@@ -74,6 +74,17 @@ export async function getVehicle(plate) {
   } catch { /* offline */ }
   return cached ?? null;
 }
+// Is the plate in Nesher? true / false, or null when unknown (list not synced yet, or offline).
+export async function nesherVehicle(plate) {
+  if (!sb) return null;
+  try {
+    const { data, error } = await sb.from('nesher_vehicles').select('plate').eq('plate', plate).maybeSingle();
+    if (error) return null;
+    if (data) return true;
+    const { count } = await sb.from('nesher_vehicles').select('plate', { count: 'exact', head: true });
+    return count > 1000 ? false : null; // an empty or partial list proves nothing
+  } catch { return null; }
+}
 export async function rememberVehicle(plate, v, gov) {
   const all = local.get(VEH_CACHE, {}); all[plate] = v; local.set(VEH_CACHE, all);
   if (!sb) return;
@@ -126,7 +137,7 @@ function toRow(x, photos) {
     make_code: x.make, model_code: x.model, model_desc: x.modelDesc,
     kit_code: x.kitCode, kit_name: x.kitName, repair_only: x.repairOnly,
     complaint: x.complaint || null, add_ons: x.addOns ?? [], lines: x.lines, estimate: x.estimate,
-    photos, status: 'queued',
+    photos, status: 'queued', customer: x.customer ?? null,
   };
 }
 function fromRow(r) {

@@ -39,3 +39,29 @@ Each line in `payload.lines`:
 
 The brake disc depends on the model and has no general item in Nesher, so it comes as a `manual`
 line (no item number): the mechanic or manager enters the item.
+
+## 4. New vehicle: the `customer` field (since 03/12)
+
+`intakes.customer` (jsonb, nullable) says who the vehicle belongs to when it is not in Nesher yet.
+
+| value | meaning |
+|---|---|
+| `null` | older intake, no customer data |
+| `{"type":"existing"}` | the vehicle is in Nesher (or the user said so): normal flow |
+| `{"type":"albar","customerNo":"1893","name":"","phone":"","orderNo":""}` | new Albar vehicle. name / phone (digits) / orderNo may be empty |
+| `{"type":"other","customerNo":null,"name":"...","phone":"<digits>"}` | new private customer; name and phone are always filled |
+
+Rules:
+- If the plate already exists in Nesher, ignore `customer` completely.
+- Albar new vehicle (Alon, 03/12): plate + Tab, answer כן to "האם להקים רכב חדש", right-click the word יצרן, then
+  "שאילתת פרטי רכב ממאגר משרד התחבורה" > העבר לכרטיס, customer number 1893 + Tab (name and phones come by themselves),
+  then the normal card flow. If the Ministry has no data, set the intake to `manual` (make/model are typed from the licence).
+- `other` is not automated yet: set the intake to `manual`.
+- The Albar work-order photo, when taken, is at `intake-photos/<intake id>/order.jpg`.
+
+### `nesher_vehicles` (plates that exist in Nesher)
+
+Table `public.nesher_vehicles (plate text pk, customer_no, make_code, model_code, synced_at)`. The agent role can write it;
+staff can only read it. Keep it to these columns: no names or phones. `plate` is digits only, like `intakes.plate`.
+The agent fills it from the Nesher vehicles file (read-only), once a day. The app skips its customer step for a listed plate,
+and trusts "not listed" only when the table has more than 1,000 rows.
