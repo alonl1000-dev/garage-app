@@ -21,7 +21,11 @@ export function kitsForModel(kits, make, model) {
  * A combined kit ("120+135") counts at each of its numbers.
  */
 export function recommendKit(kits, make, model, km) {
-  const own = kitsForModel(kits, make, model);
+  return recommendFromPool(kitsForModel(kits, make, model), km);
+}
+
+/** Same as recommendKit, for a ready list of kits (e.g. kits of several same-engine models). */
+export function recommendFromPool(own, km) {
   const general = own.find((k) => serviceNumbers(k.service).length === 0) || null;
   const numbered = own.filter((k) => serviceNumbers(k.service).length > 0);
   if (!numbered.length) {
@@ -165,7 +169,9 @@ const engineCode = (e) => String(e ?? '').split('|')[0].trim().toUpperCase();
 /**
  * When a model has no kits: kits of another model with the same engine.
  * engines: { "make-model": ["G4FL|בנזין", ...] }; carEngine: engine code from the registry (optional).
- * Returns { make, model, engine, kits } for the model with the most kits, or null.
+ * Returns { make, model, engine, kits, models } or null. make/model = the same-engine model with the most kits;
+ * kits = one kit per service: the most complete one among all same-engine models
+ * (so a service the main twin lacks, e.g. 75, still comes from a model that has it); models = all matching keys.
  */
 export function sameEngineKits(kits, engines, make, model, carEngine) {
   const mine = new Set([...(engines?.[`${make}-${model}`] ?? []).map(engineCode), engineCode(carEngine)].filter(Boolean));
@@ -177,15 +183,19 @@ export function sameEngineKits(kits, engines, make, model, carEngine) {
     if (!byModel.has(key)) byModel.set(key, []);
     byModel.get(key).push(k);
   }
-  let best = null;
+  const twins = [];
   for (const [key, list] of byModel) {
     const hit = (engines?.[key] ?? []).map(engineCode).find((e) => mine.has(e));
-    if (hit && (!best || list.length > best.kits.length)) {
-      const [mk, md] = key.split('-');
-      best = { make: mk, model: md, engine: hit, kits: list };
-    }
+    if (hit) twins.push({ key, engine: hit, list });
   }
-  return best;
+  if (!twins.length) return null;
+  twins.sort((a, b) => b.list.length - a.list.length);
+  // service -> kit: the most complete kit (most part lines) among the same-engine models; ties go to the model with more kits
+  const parts = (k) => k.lines.filter((l) => l.type === 'part').length;
+  const pool = new Map();
+  for (const t of twins) for (const k of t.list) if (!pool.has(k.service) || parts(k) > parts(pool.get(k.service))) pool.set(k.service, k);
+  const [mk, md] = twins[0].key.split('-');
+  return { make: mk, model: md, engine: twins[0].engine, kits: [...pool.values()], models: twins.map((t) => t.key) };
 }
 
 /**

@@ -70,7 +70,7 @@ export async function getVehicle(plate) {
   if (!sb) return cached ?? null;
   try {
     const { data } = await sb.from('vehicles').select('*').eq('plate', plate).maybeSingle();
-    if (data) return { make: data.make_code, model: data.model_code, desc: data.model_desc };
+    if (data) return { make: data.make_code, model: data.model_code, desc: data.model_desc, kodan: data.kodan ?? null };
   } catch { /* offline */ }
   return cached ?? null;
 }
@@ -84,6 +84,12 @@ export async function nesherVehicle(plate) {
     const { count } = await sb.from('nesher_vehicles').select('plate', { count: 'exact', head: true });
     return count > 1000 ? false : null; // an empty or partial list proves nothing
   } catch { return null; }
+}
+// The car's keypad code, kept with the vehicle so the next visit has it.
+export async function saveKodan(plate, kodan) {
+  const all = local.get(VEH_CACHE, {}); if (all[plate]) { all[plate].kodan = kodan; local.set(VEH_CACHE, all); }
+  if (!sb) return;
+  try { await sb.from('vehicles').update({ kodan, updated_at: new Date().toISOString() }).eq('plate', plate); } catch { /* offline: the intake carries it too */ }
 }
 export async function rememberVehicle(plate, v, gov) {
   const all = local.get(VEH_CACHE, {}); all[plate] = v; local.set(VEH_CACHE, all);
@@ -137,7 +143,7 @@ function toRow(x, photos) {
     make_code: x.make, model_code: x.model, model_desc: x.modelDesc,
     kit_code: x.kitCode, kit_name: x.kitName, repair_only: x.repairOnly,
     complaint: x.complaint || null, add_ons: x.addOns ?? [], lines: x.lines, estimate: x.estimate,
-    photos, status: 'queued', customer: x.customer ?? null,
+    photos, status: 'queued', customer: x.customer ?? null, kodan: x.kodan ?? null,
   };
 }
 function fromRow(r) {

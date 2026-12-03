@@ -32,6 +32,7 @@ function newDraft() {
     id: crypto.randomUUID?.() ?? String(Date.now()),
     createdAt: new Date().toISOString(),
     plate: '', platePhoto: null, gov: null, model: null,
+    kodan: '', // the car's immobiliser keypad code, optional
     customer: null, orderPhoto: null, // customer = { type: 'existing' | 'albar' | 'other', name, phone, orderNo }
     km: '', kmPhoto: null,
     kitCode: null, customService: '', addOns: [], extraJobs: [], extras: [], repairOnly: false,
@@ -277,6 +278,8 @@ function plate() {
     <label class="field"><span>מספר רישוי</span>
       <input class="input ltr" id="plateIn" inputmode="numeric" autocomplete="off" placeholder="12-345-67" value="${esc(draft.plate ? E.formatPlate(draft.plate) : '')}"></label>
     <div class="note" id="plateNote" hidden></div>
+    <label class="field"><span>קודן (לא חובה)</span>
+      <input class="input ltr" id="kodanIn" inputmode="numeric" maxlength="10" autocomplete="off" placeholder="אם יש לרכב קודן" value="${esc(draft.kodan ?? '')}"></label>
   `);
   setBar(`<button class="btn primary" id="next" disabled>המשך</button>`);
   const inp = $('#plateIn'), next = $('#next');
@@ -286,13 +289,16 @@ function plate() {
     if (!r?.plate) return false;
     inp.value = E.formatPlate(r.plate); check(); return true;
   });
-  next.onclick = () => { draft.plate = E.normalizePlate(inp.value); save(); go('vehicle'); };
+  const kodan = $('#kodanIn');
+  kodan.oninput = () => { draft.kodan = kodan.value.trim(); save(); };
+  next.onclick = () => { draft.plate = E.normalizePlate(inp.value); draft.kodan = kodan.value.trim(); save(); go('vehicle'); };
 }
 
 // ---------- step 2: vehicle
 async function vehicle() {
   setHeader('הרכב', true);
   const known = CLOUD ? await cloud.getVehicle(draft.plate) : store.get('vehicles', {})[draft.plate];
+  if (!draft.kodan && known?.kodan) { draft.kodan = known.kodan; save(); } // remembered from an earlier visit
   view(`<h2><span class="plate">${esc(E.formatPlate(draft.plate))}</span></h2><p class="sub">מחפש את הרכב...</p>`);
   setBar('');
   let match = known ? DATA.models.find((m) => m.make === known.make && m.model === known.model) : null;
@@ -445,7 +451,7 @@ function service() {
   const twin = own.length ? null : E.sameEngineKits(DATA.kits, DATA.engines, make, model, carEngine);
   const order = (k) => E.serviceNumbers(k.service)[0] ?? 0; // "כללי" first, then by service number
   const pool = (own.length ? own : twin?.kits ?? []).slice().sort((x, y) => order(x) - order(y));
-  const rec = own.length ? E.recommendKit(DATA.kits, make, model, kmN) : twin ? E.recommendKit(DATA.kits, twin.make, twin.model, kmN) : { best: null, reason: 'no-kits' };
+  const rec = own.length ? E.recommendKit(DATA.kits, make, model, kmN) : twin ? E.recommendFromPool(twin.kits, kmN) : { best: null, reason: 'no-kits' };
   const near = E.nearestService(kmN);
   // first visit to this screen: pick for the mechanic (kit by km, else the nearest service by km)
   const ctx = `${make}-${model}-${kmN ?? ''}`; // re-pick when the model or km changed
@@ -461,7 +467,7 @@ function service() {
   const addOns = E.suggestAddOns(minfo);
   const why = own.length
     ? { km: `לפי ${Number(kmN).toLocaleString('he-IL')} ק"מ`, far: 'הקיט הקרוב ביותר שיש, רחוק מהקילומטראז\'', general: 'קיט כללי לדגם', 'no-km': 'בלי קילומטראז\', בחר טיפול' }[rec.reason]
-    : twin ? `אין קיטים לדגם הזה. מוצעים קיטים של ${twinInfo?.desc ?? `${twin.make}-${twin.model}`} עם אותו מנוע (${twin.engine}).`
+    : twin ? `אין קיטים לדגם הזה. מוצעים קיטים של ${twin.models.length > 1 ? 'דגמים' : (twinInfo?.desc ?? `${twin.make}-${twin.model}`)} עם אותו מנוע (${twin.engine}).`
       : near ? `אין קיטים לדגם הזה. מוצע טיפול ${near} לפי ${Number(kmN).toLocaleString('he-IL')} ק"מ.` : 'אין קיטים לדגם הזה.';
   const nearChip = near && !pool.some((k) => E.serviceNumbers(k.service).includes(near));
   const custom = draft.customService;
@@ -479,7 +485,7 @@ function service() {
   const added = draft.addOns.filter((a) => !addOns.includes(a));
   view(`
     <h2>${esc(draft.model.desc)}</h2><p class="sub">${esc(why)}</p>
-    ${sel ? kitCard(sel, true) + (twin && sel.make === twin.make && sel.model === twin.model ? '<div class="note">קיט של דגם אחר עם אותו מנוע. בנשר יש להוסיף את השורות ידנית.</div>' : '') : ''}
+    ${sel ? kitCard(sel, true) + (twin && !(sel.make === make && sel.model === model) ? `<div class="note">קיט של ${esc(DATA.models.find((m) => m.make === sel.make && m.model === sel.model)?.desc ?? sel.code)}, אותו מנוע. בנשר השורות נכנסות אחת-אחת.</div>` : '') : ''}
     ${!sel && custom ? `<div class="card pick"><div class="row spaced"><h3>${esc(custom)}</h3>${isNear ? '<span class="meta">לפי ק"מ, בלי קיט</span>' : ''}<button class="linkish" id="clearCustom" type="button">שנה</button></div><div class="meta">בלי קיט מוכן. המכונאי יוסיף חלקים בנשר.</div></div>` : ''}
     ${pool.length || nearChip ? `<div class="field"><span>${own.length ? 'טיפול אחר' : 'בחר טיפול'}</span><div class="chips">${pool
       .map((k) => `<button class="chip ${k.code === draft.kitCode ? 'on' : ''}" data-kit="${esc(k.code)}">${esc(k.service === 'כללי' ? 'כללי' : `טיפול ${k.service}`)}</button>`).join('')}${
@@ -631,7 +637,7 @@ function summary() {
   const est = E.estimate(lines.filter((l) => l.type !== 'note'));
   view(`
     <div class="row spaced"><span class="plate">${esc(E.formatPlate(draft.plate))}</span>
-      <span class="meta">${draft.km ? `${Number(draft.km).toLocaleString('he-IL')} ק"מ` : 'בלי ק"מ'}</span></div>
+      <span class="meta">${draft.km ? `${Number(draft.km).toLocaleString('he-IL')} ק"מ` : 'בלי ק"מ'}${draft.kodan ? ` · קודן <bdi>${esc(draft.kodan)}</bdi>` : ''}</span></div>
     <h2 style="margin-top:10px">${esc(draft.model.desc)}</h2>
     <p class="sub"><bdi>${kit ? esc(kit.name) : esc(draft.customService || 'תיקון')}</bdi>${draft.complaint ? ` · ${esc(draft.complaint)}` : ''}</p>
     ${customerLine()}
@@ -652,9 +658,10 @@ function summary() {
       make: draft.model.make, model: draft.model.model, modelDesc: draft.model.desc,
       kitCode: kit?.code ?? null, kitName: kit?.name ?? (draft.customService || null), repairOnly: draft.repairOnly,
       complaint: draft.complaint, addOns: draft.addOns, lines, estimate: est, status: 'queued',
-      customer: intakeCustomer(),
+      customer: intakeCustomer(), kodan: draft.kodan || null,
     };
     if (CLOUD) {
+      if (draft.kodan) cloud.saveKodan(draft.plate, draft.kodan);
       cloud.queueIntake(intake, { plate: draft.platePhoto, odometer: draft.kmPhoto, order: draft.customer?.type === 'albar' ? draft.orderPhoto : null });
     } else {
       const all = store.get('intakes', []);

@@ -65,3 +65,9 @@ Table `public.nesher_vehicles (plate text pk, customer_no, make_code, model_code
 staff can only read it. Keep it to these columns: no names or phones. `plate` is digits only, like `intakes.plate`.
 The agent fills it from the Nesher vehicles file (read-only), once a day. The app skips its customer step for a listed plate,
 and trusts "not listed" only when the table has more than 1,000 rows.
+
+## 5. Keypad code (`kodan`, since 03/12)
+
+`intakes.kodan` (text, nullable, max 10): the car's immobiliser keypad code, optional. It is sensitive (it starts the car):
+never log it. Nesher keeps it per vehicle in the card's קודן field (nsfavcar.ALARM, 10 chars). Type it only when the intake has one
+and Nesher's field is empty; never overwrite an existing value.
